@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#1e2523"><title>Gatepass | Chandan Steel</title><link rel="stylesheet" href="style.css"></head><body>
+<a class="skip" href="#main">Skip to workspace</a>
+<aside class="sidebar"><div class="brand"><span class="mark" aria-hidden="true"><i></i><i></i><i></i></span><strong>Gatepass</strong></div>
+<div class="org">CHANDAN STEEL LTD.<small>Forging Division</small></div>
+<nav aria-label="Workspace"><span class="nav-label">Workspace</span><div id="navigation"></div></nav>
+<div class="rolebox"><label for="role">Demo role</label><select id="role"><option>Gate staff</option><option>Employee</option><option>Department head</option><option>Authorised signatory</option></select><span>Sample data · Saved in this browser</span></div></aside>
+<main id="main"><header><span class="crumb"><b>Workspace</b><span>/</span><span id="path"></span></span><span id="plant"></span></header>
+<div class="content"><div class="heading"><div><h1 id="title"></h1><p id="intro"></p></div><button class="primary" id="new"><span aria-hidden="true">＋</span> New pass</button></div>
+<section id="metrics" aria-label="Pass summary"></section>
+<section class="panel" id="register"><div class="panel-head"><div><h2 id="panel-title"></h2><p id="panel-desc"></p></div><button class="secondary" id="export">Export CSV</button></div>
+<div class="filters"><label class="search"><span id="searchico"></span><input id="search" type="search" aria-label="Search passes" placeholder="Search employee or pass ID"></label><select id="status" aria-label="Filter by status"></select></div>
+<div class="scroll"><table><thead><tr><th>Employee</th><th>Pass ID</th><th>Status</th><th>Expected return</th><th><span class="sr">Pass details</span></th></tr></thead><tbody id="rows"></tbody></table></div>
+<div class="foot"><span id="count"></span><span>Plant time (IST)</span></div></section></div></main>
+<dialog id="dialog" aria-labelledby="dialog-title"></dialog><div id="toast" role="status"></div><script src="app.js"></script></body></html>
