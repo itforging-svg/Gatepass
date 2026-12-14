@@ -25,3 +25,57 @@ button:disabled{opacity:.6;cursor:wait}
  .heading:has(#primary button+button){flex-wrap:wrap}
  #primary button,.actions button,.formgrid select,.rowlink{min-height:44px}
 }
+/* Account entry and administration */
+.signed-out .sidebar,.signed-out main,.signed-out .skip{display:none}
+#login{min-height:100dvh;display:grid;place-items:center;padding:32px 14px;background:#edf1ec}
+.login-shell{width:min(100%,514px);box-shadow:0 15px 55px #142c1b12;border-radius:17px;background:white;overflow:hidden;border:1px solid #d0d9d0}
+.login-brand{padding:23px 30px;display:flex;align-items:center;gap:11px;color:#fff;background:#1b3229}
+.login-brand strong{font-size:26px;letter-spacing:-1px}
+.company{margin-left:auto;color:#dce8df;font-size:14px}
+#signin{padding:28px 32px 24px}
+#signin h1{font-size:32px;letter-spacing:-1.1px}
+#signin p{margin:8px 0 0;color:#56635c;font-size:15px}
+#signin .error{color:#993523}
+#signin .error:empty{display:none}
+.entry-tabs{display:grid;grid-template-columns:1fr 1fr;background:#f0f3ef;border-radius:10px;padding:4px;gap:5px;margin-bottom:24px}
+.login-tab{border:none;border-radius:7px;min-height:41px;color:#56665d;background:none;font-size:15px}
+.login-tab.chosen{background:white;color:#17472f;box-shadow:0 1px 4px #25373226}
+.verified{margin:21px 0 17px;display:grid;gap:3px;font-size:15px;overflow-wrap:anywhere}
+.verified span{font-size:13px;color:var(--muted)}
+.account-switch{display:block;margin:15px 0 4px;text-align:center;color:var(--green);font-size:14px;text-underline-offset:3px}
+.wide-login,#signin .primary{width:100%;min-height:46px;font-size:16px}
+#signin .formgrid .small-note{font-size:13px;margin:-9px 0 0}
+.trial-entry,.trial-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.trial-entry{border-top:1px solid var(--line);padding-top:20px;margin-top:24px}
+#signin .trial-entry p{font-size:14px;margin:3px 0}
+.trial-roles{display:grid;grid-template-columns:1fr 1fr;gap:11px;margin:24px 0 14px}
+.trial-choice{display:grid;align-content:start;text-align:left;gap:3px;padding:17px 14px;min-width:0;border-radius:10px;border:1px solid #c9d6ca;background:#fafcf9;color:var(--green)}
+.trial-choice:hover{background:#ebf4eb;border-color:#275939}
+.trial-choice span{font-weight:500;font-size:14px;color:#25382b}
+.trial-choice small{font-size:13px;margin-top:8px;color:#53665a;font-weight:400}
+.trial-bar{border-radius:9px;padding:9px 14px;background:#fff3df;border:1px solid #e9d3af;margin:0 0 18px;font-size:14px;color:#624213}
+.trial-bar button{margin-left:auto}
+.account-action{display:block;color:#fff;border:none;padding:6px 0;background:none;font-weight:500;font-size:14px;text-align:left;text-decoration:underline;text-underline-offset:3px}
+.sidebar{overflow-y:auto}
+.rolebox strong,.rolebox small,.navbtn{overflow-wrap:anywhere}
+@media(max-width:760px){
+ .rolebox{max-width:174px}
+ .rolebox .account-action{margin-left:auto;padding:3px 0}
+ #navigation .navbtn{flex:auto}
+ .admin-table th,.admin-table td{display:table-cell;white-space:normal}
+ .admin-table td,.admin-table th{padding:9px 5px;font-size:13px;overflow-wrap:anywhere}
+ .admin-table td .rowlink{font-size:13px;white-space:normal}
+ .admin-table .scroll{overflow:auto}
+}
+@media(max-width:500px){
+ #login{padding:12px}
+ #signin{padding:21px 17px}
+ .login-brand{padding:16px}
+ .login-brand strong{font-size:23px}
+ .company{font-size:13px}
+ .trial-choice{padding:14px 10px;font-size:15px}
+ .trial-entry button{width:100%}
+ .trial-bar span{width:100%}
+ .trial-bar button{margin:0;width:100%}
+ .actions .primary{white-space:normal}
+}
