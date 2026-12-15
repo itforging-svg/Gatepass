@@ -1,7 +1,7 @@
 'use strict';
 const $=id=>document.getElementById(id);
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const roleLabel={Employee:'Employee',HOD:'Department HOD',Gate:'Gate staff'};
+const roleLabel={Employee:'Employee',HOD:'Department HOD',Gate:'Gate staff',Admin:'Administrator'};
 const isWorker = member => member.email.startsWith('worker:');
 const roleName = member => member.coordinator ? 'Department coordinator' : roleLabel[member.role];
 const when=t=>t?new Intl.DateTimeFormat('en-IN',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit',hour12:false,timeZone:'Asia/Kolkata'}).format(t):'—';
@@ -9,28 +9,68 @@ const local=t=>new Date(t+19800000).toISOString().slice(0,16);
 const today=()=>local(Date.now()).slice(0,10);
 const passId=p=>'GP-'+String(p.plant).padStart(2,'0')+'-'+String(p.id).padStart(5,'0');
 const badge=s=>'<span class="badge '+esc(s.toLowerCase())+'">'+esc(s)+'</span>';
-const button=(label,act,cls='secondary',value='')=>'<button type="button" class="'+cls+'" data-act="'+act+'" data-v="'+esc(value)+'">'+esc(label)+'</button>';
+const drawings={
+ database:'M3 6C3 1 21 1 21 6S3 11 3 6V18C3 23 21 23 21 18V6M3 12C3 17 21 17 21 12',
+ overview:'M3 3h7v8H3z M14 3h7v5h-7z M3 15h7v6H3z M14 12h7v9h-7z',
+ plant:'M2 21V10l7 4v-4l7 4 1-11h3l2 18H2z M6 17h1m4 0h1m4 0h1',
+ staff:'M16 21v-2a6 6 0 0 0-12 0v2 M14 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z M17 4q6 3 0 6m1 4q4 1 4 7',
+ admin:'M12 2l9 4v6c0 5-6 9-9 10-3-1-9-5-9-10V6z M8 12l3 3 5-6',
+ tree:'M9 2h6v6H9z M2 16h6v6H2z M16 16h6v6h-6z M5 16v-4h14v4M12 8v4',
+ book:'M5 3h15v18H5q-2 0-2-2V5q0-2 2-2Z M7 3v18m4-13h5m-5 4h4',
+ pass:'M3 5h18v14H3z M9 10a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0M5 15q2.5-3 5 0m3-5h5m-5 4h3',
+ exit:'M10 3H4v18h6 M10 12h12m-5-5 5 5-5 5',
+ back:'M14 3h6v18h-6 M14 12H2m5-5-5 5 5 5',
+ clock:'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0 M12 6v6l4 2',
+ key:'M20 4a5 5 0 0 0-8 6L3 19v2h5v-3h3v-3l3-3a5 5 0 0 0 6-8Z M17 7h.1',
+ arrow:'M4 12h16m-6-6 6 6-6 6',
+ add:'M12 4v16M4 12h16',
+ upload:'M3 16v5h18v-5 M12 15V3m-5 5 5-5 5 5',
+ download:'M3 16v5h18v-5 M12 3v12m-5-5 5 5 5-5',
+ calendar:'M3 5h18v16H3zM7 3v4m10-4v4M3 10h18',
+ search:'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0Zm-2 5 6 6',
+ print:'M6 8V3h12v5 M6 17H2V8h20v9h-4M6 13h12v8H6z'
+};
+const icon=name=>name?'<svg class="icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="'+drawings[name]+'"/></svg>':'';
+const navIcons={'HRMS integration':'database','Admin overview':'overview',Overview:'overview',Plants:'plant','Users & workers':'staff','Departments & HODs':'tree',Approvals:'admin','Pass register':'book',Register:'book','Gate desk':'exit','My requests':'pass'};
+const actIcons={bulk:'upload',template:'download',new:'add',assign:'add',export:'download',print:'print','back-login':'exit',password:'key','plant-add':'add'};
+function button(label,act,cls='secondary',value=''){
+ const current=cls.includes('navbtn active')?' aria-current="page"':'';
+ const image=cls.includes('navbtn')?navIcons[value]:actIcons[act];
+ return '<button type="button" class="'+cls+'" data-act="'+act+'" data-v="'+esc(value)+'"'+current+'>'+icon(image)+esc(label.replace(/^＋ /,''))+'</button>';
+}
 let session,passes=[],members=[],page='',plant=1,status='',search='',selected=null,loadVersion=0,submitting=false,toastTimer,requestKey;
-const plantName=n=>session.plants.find(p=>p.id===Number(n))?.name||'Plant '+n;
+const plantLabel = p => p.code + ' · ' + p.name;
+const plantActive = id => session.plants.some(p=>p.id===Number(id)&&p.enabled);
+function plantName(n) {
+ const record=session.plants.find(p=>p.id===Number(n));
+ return record ? plantLabel(record) : 'Plant '+n;
+}
 const opts=(pairs,val)=>pairs.map(([k,v])=>'<option value="'+esc(k)+'" '+(String(k)===String(val)?'selected':'')+'>'+esc(v)+'</option>').join('');
-const plants=val=>opts(session.plants.map(p=>[p.id,p.name]),val);
+const plants=(val,activeOnly=false)=>opts(session.plants.filter(p=>!activeOnly||p.enabled||p.id===val).map(p=>[p.id,plantLabel(p)+(p.enabled?'':' (disabled)')]),val);
 function notice(t){$('toast').textContent=t;$('toast').className='show';clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').className='',3500)}
-function heading(title,intro,action=''){$('title').textContent=title;$('intro').textContent=intro;$('primary').innerHTML=action;$('path').textContent=page||'Account'}
-function metrics(items){return '<section id="metrics" aria-label="Summary">'+items.map(([label,n,foot])=>'<div class="metric"><span>'+label+'</span><strong>'+n+'</strong><small>'+foot+'</small></div>').join('')+'</section>'}
-function table(headers,rows,empty){return '<div class="scroll"><table><thead><tr>'+headers.map(v=>'<th scope="col">'+v+'</th>').join('')+'</tr></thead><tbody>'+ (rows.length?rows.join(''):'<tr><td colspan="'+headers.length+'" class="empty">'+empty+'</td></tr>')+'</tbody></table></div>'}
+function heading(title,intro,action=''){document.title=title+' | Gatepass';$('title').textContent=title;$('intro').textContent=intro;$('primary').innerHTML=action;$('path').textContent=page||'Account'}
+function metrics(items){
+ const symbols=['exit','clock','back'];
+ return '<section id="metrics" aria-label="Summary">'+items.map(([label,n,foot],i)=>
+   '<div class="metric"><span class="symbol">'+icon(({'Active staff':'staff',Employees:'staff','Department HODs':'tree','Gate staff':'admin'})[label]||symbols[i])+'</span><span>'+label+'</span><strong>'+n+'</strong><small>'+foot+'</small></div>').join('')+'</section>';
+}
+function table(headers,rows,empty){return '<div class="scroll"><table><thead><tr>'+headers.map(v=>'<th scope="col">'+v+'</th>').join('')+'</tr></thead><tbody>'+ (rows.length?rows.map(row=>{let col=0;return row.replace(/<td(?=[ >])/g,()=>'<td data-title="'+esc(headers[col++])+'"')}).join(''):'<tr><td colspan="'+headers.length+'" class="empty">'+empty+'</td></tr>')+'</tbody></table></div>'}
 function plantSelect(){return '<label>Plant<select id="plant-select">'+plants(plant)+'</select></label>'}
 function nav(){
  const m=session.member;
- const pages=session.manager?['Admin overview','Users & workers','Departments & HODs','Plants','Pass register']:
-   m?['Overview','Register',...(m.role==='HOD'?['Approvals']:m.role==='Gate'?['Gate desk']:[])]:[];
+ const pages=session.manager?['Admin overview','Plants','Users & workers','Departments & HODs','Approvals','Pass register',...(loginInfo.local?['HRMS integration']:[])]:
+   m?['Overview','Register',...(m.role==='HOD'?['Approvals','My requests']:m.role==='Gate'?['Gate desk']:[])]:[];
  if(!pages.includes(page))page=pages[0]||'';
+ $('mobile-nav').innerHTML=opts(pages.map(k=>[k,k]),page);
+ $('mobile-nav').hidden=!pages.length;
+ $('current-name').textContent=m?.name||'Administrator';
  $('navigation').innerHTML=pages.map(k=>button(k,'page','navbtn '+(k===page?'active':''),k)).join('');
  $('org').textContent=session.manager?'Administration':session.trial?'Test workspace':m?plantName(m.plant):'Plant operations';
- $('account').innerHTML='<strong>'+esc(m?.name||(session.manager?'Administrator':'Site account'))+'</strong><small>'
-   +esc(m?roleName(m)+' · '+m.department:session.manager?'All plants':'Awaiting assignment')+'</small><small>'+esc(session.email)+'</small>'
-   +(session.manager?button('Change password','password','account-action'):'')
-   +button(session.trial?'Switch test account':'Back to login',session.trial?'test-start':'back-login','account-action')
-   +'<a target="_top" href="/signout-with-chatgpt?return_to=%2F">Sign out</a>';
+ $('account').innerHTML='<div class="profile"><span class="avatar">'+esc((m?.name||'Admin').split(/\s+/).slice(0,2).map(word=>word[0]).join('').toUpperCase())+'</span><strong>'+esc(m?.name||(session.manager?'Administrator':'Site account'))+'</strong><small>'
+   +esc(m?roleName(m)+' · '+m.department:session.manager?'All plants':'Awaiting assignment')+'</small></div><small>'+esc(session.email)+'</small>'
+   +(session.manager?button('Test the flow','test-start','account-action')+button('Change password','password','account-action'):'')
+   +button(session.trial?'Switch test account':loginInfo.local?'Sign out':'Back to login',session.trial?'test-start':'back-login','account-action')
+   +(loginInfo.local?'':'<a target="_top" href="/signout-with-chatgpt?return_to=%2F">Sign out</a>');
 }
 async function refresh(){
  if(!workspaceMode)return;
@@ -52,6 +92,7 @@ async function refresh(){
 function render(){
  if(!session)return;
  if(session.manager){
+   if(page==='HRMS integration'&&loginInfo.local)return renderHrms();
    if(page==='Admin overview')return adminDashboard();
    if(page==='Users & workers')return renderAdmin();
    if(page==='Departments & HODs')return renderDepartments();
@@ -64,39 +105,52 @@ function render(){
  }
  const m=session.member||{role:'Admin'},isGate=m.role==='Gate',isHead=m.role==='HOD';
  const title=page==='Overview'?(isGate?'Gate overview':isHead?'Department overview':m.coordinator?'My requests':'My gate passes'):page;
- heading(title,session.manager?'All plants · View and export gate movements':plantName(m.plant)+' · '+m.department+' · '+roleName(m),m.role==='Employee'?button('＋ New pass','new','primary'):'');
- const filtered=passes.filter(p=>(!session.manager||!adminFilter||p.plant===adminFilter)&&(page!=='Approvals'||p.status==='Pending')&&(page!=='Gate desk'||['Approved','Out'].includes(p.status))&&(!status||p.status===status)&&(!search||[passId(p),p.name,p.employee_code,p.department,p.history[0]?.actor].join(' ').toLowerCase().includes(search.toLowerCase())));
+ heading(title,session.manager?'All plants · View and export gate movements':plantName(m.plant)+' · '+m.department+' · '+roleName(m),(m.role==='Employee'||isHead)&&(session.trial||plantActive(m.plant))?button('＋ New pass','new','primary'):'');
+ const filtered=passes.filter(p=>(!session.manager||!adminFilter||p.plant===adminFilter)&&(page!=='My requests'||p.initiated)&&(page!=='Approvals'||(p.status==='Pending'&&p.canDecide))&&(page!=='Gate desk'||['Approved','Out'].includes(p.status))&&(!status||p.status===status)&&(!search||[passId(p),p.name,p.employee_code,p.department,plantName(p.plant),p.history[0]?.actor].join(' ').toLowerCase().includes(search.toLowerCase())));
  const states=page==='Approvals'?['Pending']:page==='Gate desk'?['Approved','Out']:['Pending','Approved','Out','Returned','Rejected','Cancelled','Expired'];
- const rows=filtered.map(p=>'<tr><td><strong>'+esc(p.name)+'</strong><small class="sub">'+esc(p.employee_code)+' · '+esc(p.department)+(session.manager?' · '+esc(plantName(p.plant)):'')+'</small>'+(p.delegated?'<small class="sub">Submitted by '+esc(p.history[0].actor)+'</small>':'')+'</td><td class="id">'+passId(p)+'</td><td>'+badge(p.status)+'</td><td>'+when(p.due)+(p.status==='Out'&&p.due<Date.now()?'<small class="sub overdue">Overdue</small>':'')+'</td><td>'+button('View','detail','rowlink',p.id)+'</td></tr>');
- const summary=page==='Overview'?metrics([['Currently out',passes.filter(p=>p.status==='Out').length,'Awaiting return'],['Pending approval',passes.filter(p=>p.status==='Pending').length,'Awaiting HOD decision'],['Returned today',passes.filter(p=>p.in_at&&local(p.in_at).slice(0,10)===today()).length,'Back on site']]):'';
- const demoBar=session.trial?'<div class="trial-bar"><strong>Test mode</strong><span>'+esc(roleName(m))+' · Sample passes only</span>'+button('Switch role','test-start','secondary')+'</div>':'';
- $('workspace').innerHTML=demoBar+summary+'<section class="panel"><div class="panel-head"><div><h2>'+(page==='Approvals'?'HOD approval queue':page==='Gate desk'?'Gate movements':'Pass register')+'</h2><p>'+esc(session.manager?'Employee, approval and movement history':isGate?'Passes at '+plantName(m.plant):isHead?'Requests from your assigned departments':m.coordinator?'Your passes and requests you submitted for workers':'Your requests and movement history')+'</p></div>'+button('Export CSV','export')+'</div><div class="filters">'+(session.manager?'<select id="register-plant" aria-label="Filter by plant"><option value="">All plants</option>'+plants(adminFilter)+'</select>':'')+'<input class="search" id="search" type="search" value="'+esc(search)+'" aria-label="Search passes" placeholder="Search employee or pass ID"><select id="status" aria-label="Filter by status">'+opts([['','All statuses'],...states.map(s=>[s,s])],status)+'</select></div>'+table(['Employee','Pass ID','Status','Expected return','Details'],rows,'No passes match this view.')+'<div class="foot"><span>'+filtered.length+' passes</span><span>Plant time (IST)</span></div></section>';
+ const rows=filtered.map(p=>'<tr><td><strong>'+esc(p.name)+'</strong><small class="sub">'+esc(p.employee_code)+' · '+esc(p.department)+(session.manager||isHead?' · '+esc(plantName(p.plant)):'')+'</small>'+(p.delegated?'<small class="sub">Submitted by '+esc(p.history[0].actor)+'</small>':'')+'</td><td class="id">'+passId(p)+'</td><td>'+badge(p.status)+progressText(p)+'</td><td>'+when(p.due)+(p.status==='Out'&&p.due<Date.now()?'<small class="sub overdue">Overdue</small>':'')+'</td><td>'+button('View','detail','rowlink',p.id)+'</td></tr>');
+ const summary=page==='Overview'?metrics([['Currently out',passes.filter(p=>p.status==='Out').length,'Awaiting return'],['Pending approval',passes.filter(p=>p.status==='Pending').length,'Awaiting a decision'],['Returned today',passes.filter(p=>p.in_at&&local(p.in_at).slice(0,10)===today()).length,'Back on site']]):'';
+ const demoBar=session.trial?'<div class="trial-bar"><strong>Test mode</strong><span>Sample passes only</span>'+button('Switch role','test-start','rowlink')+'</div>':'';
+ const paused=session.member&&!session.trial&&!plantActive(m.plant)?'<p class="trial-bar">This plant is disabled. Gate staff can still record returns.</p>':'';
+ $('workspace').innerHTML=paused+demoBar+summary+'<section class="panel"><div class="panel-head"><div><h2>'+(page==='Approvals'?(session.manager?'All plant approvals':'HOD approval queue'):page==='Gate desk'?'Gate movements':'Pass register')+'</h2><p>'+esc(session.manager?'Employee, approval and movement history':isGate?'Passes at '+plantName(m.plant):isHead?page==='My requests'?'Passes you submitted for yourself or an employee':'Your requests and passes assigned to you':m.coordinator?'Your passes and requests you submitted for workers':'Your requests and movement history')+'</p></div>'+button('Export CSV','export')+'</div><div class="filters">'+(session.manager?'<select id="register-plant" aria-label="Filter by plant"><option value="">All plants</option>'+plants(adminFilter)+'</select>':'')+'<div class="lookup">'+icon('search')+'<input class="search" id="search" type="search" value="'+esc(search)+'" aria-label="Search passes" placeholder="Search employee or pass ID"></div><select id="status" aria-label="Filter by status">'+opts([['','All statuses'],...states.map(s=>[s,s])],status)+'</select></div>'+table(['Employee','Pass ID','Status','Expected return','Details'],rows,'No passes match this view.')+'<div class="foot"><span>'+filtered.length+(filtered.length===1?' pass':' passes')+'</span><span>Plant time (IST)</span></div></section>';
 }
 function renderAdmin(){
  const users=members.filter(m=>m.plant===plant);const active=users.filter(m=>m.enabled);
  heading('Users & workers','Manage sign-in access and shop-floor workers by plant.',
-   button('Add worker','add-worker')+button('＋ Assign user','assign','primary'));
- const rows=users.map(m=>'<tr><td><strong>'+esc(m.name)+'</strong><small class="sub">'+esc(m.employee_code)+'</small></td><td>'+esc(m.department)+'</td><td><span class="role-tag '+m.role.toLowerCase()+'">'+roleName(m)+'</span>'+(m.shop_floor?'<small class="sub">Shop floor</small>':'')+(m.enabled?'':'<small class="sub">Disabled</small>')+'</td><td class="wrap">'+(isWorker(m)?'No login':esc(m.email))+'</td><td>'+button('Manage','edit','rowlink',m.email)+'</td></tr>');
- $('workspace').innerHTML=metrics([['Employees',active.filter(u=>u.role==='Employee').length,'Including shop-floor workers'],['Department HODs',active.filter(u=>u.role==='HOD').length,'Approve requests'],['Gate staff',active.filter(u=>u.role==='Gate').length,'Record exits and returns']])+'<section class="panel"><div class="panel-head"><div><h2>Plant assignments</h2><p>'+esc(plantName(plant))+'</p></div>'+button('Rename plant','rename')+'</div><div class="filters">'+plantSelect()+'</div>'+table(['User','Department','Role','Sign-in email','Access'],rows,'<strong>No users assigned to this plant yet.</strong>Add an employee, their department HOD and a gate user to try the workflow.')+'<div class="foot"><span>'+active.length+' active users</span><span>9 plants</span></div></section><p class="setup-note">Use Assign user for individual logins and grant Site access separately. Use Add worker for employees without logins. Keep coordinators and workers in the same department. Assign their approver under Departments &amp; HODs.</p>';
+   plantActive(plant)?button('Add worker','add-worker')+button('＋ Assign user','assign','primary'):'');
+ const rows=users.map(m=>'<tr><td><strong>'+esc(m.name)+'</strong><small class="sub">'+esc(m.employee_code)+(m.hr_active!=null?' · HRMS'+(m.hr_active?'':' inactive'):'')+'</small></td><td>'+esc(m.department)+'</td><td><span class="role-tag '+m.role.toLowerCase()+'">'+roleName(m)+'</span>'+(m.reports?'<small class="sub">Reporting manager</small>':'')+(m.hr_manager?'<small class="sub">Reports to '+esc(m.hr_manager.split('@')[0])+'</small>':'')+(m.shop_floor?'<small class="sub">Shop floor</small>':'')+(m.enabled?'':'<small class="sub">Disabled</small>')+'</td><td class="wrap">'+(isWorker(m)?'No login':esc(m.email)+(loginInfo.local&&!m.has_password?'<small class="sub warn">Password required</small>':''))+'</td><td>'+button('Manage','edit','rowlink',m.email)+'</td></tr>');
+ $('workspace').innerHTML=metrics([['Employees',active.filter(u=>u.role==='Employee').length,'Including shop-floor workers'],['Department HODs',active.filter(u=>u.role==='HOD').length,'Approve requests'],['Gate staff',active.filter(u=>u.role==='Gate').length,'Record exits and returns']])+'<section class="panel"><div class="panel-head"><div><h2>Plant assignments</h2><p>'+esc(plantName(plant))+'</p></div>'+button('Rename plant','rename')+'</div><div class="filters">'+plantSelect()+(plantActive(plant)?button('Bulk upload','bulk'):'<span class="warn">Enable this plant to add users.</span>')+'</div>'+table(['User','Department','Role','Sign-in email','Access'],rows,'<strong>No users assigned to this plant yet.</strong>Add an employee, their department HOD and a gate user to try the workflow.')+'<div class="foot"><span>'+active.length+' active users</span><span>'+session.plants.length+' plants</span></div></section><p class="setup-note">'+(loginInfo.local?'Use Manage to reset a staff password.':'Use Assign user for individual logins and grant Site access separately.')+' Use Add worker for employees without logins. Keep coordinators and workers in the same department. Assign their approver under Departments &amp; HODs.</p>';
 }
-function modal(title,body){const d=$('dialog');d.innerHTML='<div class="dialogtop"><h2 id="dialog-title">'+esc(title)+'</h2><button type="button" aria-label="Close dialog" class="close" data-act="close">×</button></div><div class="dialogbody">'+body+'<p class="error" id="error" role="alert"></p></div>';if(!d.open)d.showModal()}
+function modal(title,body){const d=$('dialog');d.innerHTML='<div class="dialogtop"><h2 id="dialog-title">'+esc(title)+'</h2><button type="button" aria-label="Close dialog" class="close" data-act="close">×</button></div><div class="dialogbody">'+body+'<p class="error" id="error" role="alert"></p></div>';if(!d.open)d.showModal();d.scrollTop=0}
 const input=(label,name,value='',type='text',extra='')=>'<label>'+label+'<input type="'+type+'" name="'+name+'" value="'+esc(value)+'" '+extra+' required></label>';
 function form(id,fields,label,extras=''){return '<form id="'+id+'"><div class="formgrid">'+fields+'</div><div class="actions">'+extras+button('Close','close')+'<button class="primary" type="submit">'+label+'</button></div></form>'}
+function staffPasswordFields(user){
+ const attrs=' type="password" maxlength="128" autocomplete="new-password"';
+ const help=user.has_password?'Leave blank to keep the current password. Enter 123456 to require a change at next sign-in.':'Leave blank to start with 123456. Staff must change it at first sign-in.';
+ return '<fieldset class="credentials"><legend>Login password</legend><p class="small-note">'+help+' Custom passwords need 12 to 128 characters.</p>'
+   +'<div class="two"><label>'+(user.has_password?'Reset password':'Password')+' (optional)<input name="password"'+attrs+'></label>'
+   +'<label>Confirm password<input name="confirmPassword"'+attrs+'></label></div></fieldset>';
+}
 function assign(email='',workerOnly=false){
  const u=members.find(x=>x.email===email)||{};selected=email;
  const worker = workerOnly || Boolean(email && isWorker(u));
  const identity = worker
    ? '<p class="hint">A department coordinator can request passes for this worker. No sign-in email is required.</p>'
-   : input('Sign-in email','email',u.email,'email',email?'readonly':'maxlength="250"');
+   : input('Sign-in email','email',u.email,'email','readonly placeholder="Employee ID + @chandansteel.net"');
  const departments = [...new Set([...members.map(m=>m.department),...mappings.map(d=>d.name)])];
- const fields = identity + input('Full name','name',u.name,'text','maxlength="120"')
-   + '<div class="two">'+input('Employee ID','code',u.employee_code,'text','maxlength="40"')
-   + '<label>Plant<select name="plant" aria-label="Plant">'+plants(u.plant||plant)+'</select></label></div>'
+ const fields = input('Full name','name',u.name,'text','maxlength="120"')
+   + '<div class="two">'+input('Employee ID','code',u.employee_code,'text',email&&!worker?'readonly':'maxlength="40"')
+   + '<label>Plant<select name="plant" aria-label="Plant">'+plants(u.plant||plant,true)+'</select></label></div>'+identity
    + input('Department','department',u.department,'text','list="depts" maxlength="80"')
    + '<datalist id="depts">'+departments.map(d=>'<option value="'+esc(d)+'">').join('')+'</datalist>';
+ const profile='<details class="employee-profile"'+(u.designation||u.joining_date||u.enroll_no||u.grade?' open':'')+'><summary>Employment details</summary>'
+   +'<div class="two"><label>Designation<input name="designation" maxlength="120" value="'+esc(u.designation)+'"></label>'
+   +'<label>Joining date<input type="date" min="1900-01-01" name="joining_date" value="'+esc(u.joining_date)+'"></label>'
+   +'<label>Enroll No<input name="enroll_no" maxlength="40" value="'+esc(u.enroll_no)+'"></label>'
+   +'<label>Grade<input name="grade" maxlength="80" value="'+esc(u.grade)+'"></label></div></details>';
  const role = u.role || 'Employee';
  const permissions = worker ? '' :
-   '<label>Role<select name="role" aria-label="Role">'+opts(Object.entries(roleLabel),role)+'</select></label>'
+   '<label>Role<select name="role" aria-label="Role">'+opts(Object.entries(roleLabel).filter(([key])=>key!=='Admin'),role)+'</select></label>'
    + '<div id="coordinator-permission" '+(role!=='Employee'?'hidden':'')+'>'
    + '<label class="checkline"><input name="coordinator" type="checkbox" '+(u.coordinator?'checked':'')+'>Department coordinator</label>'
    + '<p class="small-note">Can request passes for shop-floor workers in this plant and department.</p>'
@@ -104,48 +158,62 @@ function assign(email='',workerOnly=false){
    + '<p class="small-note">Allows your department coordinator to submit a pass for this employee.</p></div>';
  const title=worker?(email?'Manage worker':'Add worker'):(email?'Manage user':'Assign user');
  const saveLabel=email&&!u.enabled?'Reactivate assignment':worker?'Save worker':'Save assignment';
- modal(title,form(worker?'worker':'assignment',fields+permissions,saveLabel,
+ modal(title,form(worker?'worker':'assignment',fields+permissions+profile+(loginInfo.local&&!worker?staffPasswordFields(u):'')+routeEditor(JSON.parse(u.approvers||'[]'),true),saveLabel,
    email&&u.enabled?button(worker?'Disable worker':'Disable access','disable','minimal'):''));
+ $('approval-route').hidden=role==='Gate';
+ $('approval-route').disabled=role==='Gate';
+ numberStages();
 }
 async function newPass(){
  requestKey=crypto.randomUUID();
  const m=session.member;
  const context='<p class="hint">'+esc(plantName(m.plant))+' · '+esc(m.department)+'</p>';
- const recipient=m.coordinator
-   ? '<label>Pass for<select id="recipient" aria-label="Pass for"><option value="self">Myself · '+esc(m.name)+'</option><option value="worker">Shop-floor worker</option></select></label>'
+ const head=m.role==='HOD';
+ const recipient=m.coordinator||head
+   ? '<label>Pass for<select id="recipient" aria-label="Pass for"><option value="self">Myself · '+esc(m.name)+'</option><option value="worker">'+(head?'Employee I supervise':'Shop-floor worker')+'</option></select></label>'
      + '<div id="worker-fields" hidden><label>Employee<select id="worker-code" name="workerCode" aria-label="Employee" disabled required></select></label><p id="worker-hint" class="small-note"></p></div>'
    : '<strong>'+esc(m.name)+' · '+esc(m.employee_code)+'</strong>';
- modal('New gate pass',form('request',context+recipient
+ modal('New gate pass',form('request',(head?'<p class="hint">Another eligible HOD or an administrator must approve your request.</p>':context)+recipient
    + input('Pass date','date',today(),'date','min="'+today()+'"')
    + input('Expected return (IST)','due',local(Date.now()+3600000),'datetime-local')
-   + '<label>Reason for exit<textarea name="reason" rows="3" maxlength="500" required></textarea></label>','Submit to HOD'));
- if(!m.coordinator)return;
+   + '<label>Reason for exit<textarea name="reason" rows="3" maxlength="500" required></textarea></label>','Submit request'));
+ if(!m.coordinator&&!head)return;
  const picker=$('worker-code');
  picker.innerHTML='<option value="">Loading employees…</option>';
  try{
    const workers=await api('workers');
    if(!picker.isConnected)return;
-   picker.innerHTML=opts([['','Select an employee'],...workers.map(w=>[w.employee_code,w.name+' · '+w.employee_code])],'');
-   $('worker-hint').textContent=workers.length?'Submitted by '+m.name+' for the selected employee.':'No eligible shop-floor workers in this department. Ask the access manager to add a worker.';
+   picker.innerHTML=opts([['','Select an employee'],...workers.map(w=>[head&&!session.trial?w.plant+':'+w.employee_code:w.employee_code,w.name+' · '+w.employee_code+(head&&!session.trial?' · '+w.department+' · '+plantName(w.plant):'')])],'');
+   $('worker-hint').textContent=workers.length?'Submitted by '+m.name+' for the selected employee.':head?'No active employees are assigned to you.':'No eligible shop-floor workers in this department. Ask the access manager to add a worker.';
  }catch(e){
    picker.innerHTML='<option value="">Unable to load employees</option>';
    if(picker.isConnected)$('worker-hint').textContent=e.message;
  }
 }
+function progressText(p){
+ if(p.paused)return '<small class="sub warn">Plant disabled</small>';
+ if(!p.steps)return '';
+ const index=p.steps.findIndex(s=>!s.done);
+ if(index<0)return '<small class="sub">Admin approval required</small>';
+ return '<small class="sub">HOD '+(index+1)+' of '+p.steps.length+' · '+esc(p.steps[index].name)+'</small>';
+}
 function detail(id){
  const p=passes.find(x=>x.id===Number(id));if(!p)return;selected=p.id;
  const role=session.member?.role||'Admin',field=(k,v)=>'<div><dt>'+k+'</dt><dd>'+esc(v)+'</dd></div>';
  let actions='';
- if(role==='Employee'&&['Pending','Approved'].includes(p.status))actions=button('Cancel pass','cancel');
+ if((role==='Employee'||(role==='HOD'&&p.initiated))&&['Pending','Approved'].includes(p.status))actions=button('Cancel pass','cancel');
  if(role==='HOD'&&p.canDecide&&p.status==='Pending')actions=button('Reject','rejection')+button('Approve pass','approve','primary');
- if(role==='Gate'&&p.status==='Approved'&&p.pass_date===today())actions=button('Record exit','exit','primary');
+ if(role==='Admin'&&p.canDecide&&p.status==='Pending')actions=button('Approve as admin','admin-approve','primary');
+ if(role==='Gate'&&!p.paused&&p.status==='Approved'&&p.pass_date===today())actions=button('Record exit','exit','primary');
  if(role==='Gate'&&p.status==='Out')actions=button('Record return','return','primary');
  if(session.trial){
    if(role==='Employee'&&p.status==='Pending')actions+=button('Continue as HOD','next-role','primary','hod');
+   if(role==='HOD'&&p.initiated&&p.status==='Pending')actions+=button('Continue as another HOD','next-role','primary',trialRole==='hod'?'alternate':'hod');
    if(role==='HOD'&&p.status==='Approved')actions+=button('Continue as gate staff','next-role','primary','gate');
    if(role==='Gate'&&p.status==='Returned')actions+=button('Back to test accounts','test-start');
  }
- modal((session.trial?'Test · ':'')+passId(p),'<div class="detailtop"><strong>'+esc(p.name)+'</strong>'+badge(p.status)+'</div><dl class="details">'+field('Employee ID',p.employee_code)+field('Submitted by',p.history[0].actor+(p.delegated?' (coordinator)':''))+field('Plant',plantName(p.plant))+field('Department',p.department)+field('Pass date',p.pass_date)+field('Expected return',when(p.due))+(p.reason?field('Reason for exit',p.reason):'')+field('Actual exit',when(p.out_at))+field('Actual return',when(p.in_at))+(p.in_at?field('Time outside',Math.floor((p.in_at-p.out_at)/60000)+' min'):'')+'</dl><h3>Pass timeline</h3><ol class="timeline">'+p.history.map(e=>'<li>'+esc(e.label)+(e.note?' · '+esc(e.note):'')+'<small>'+esc(e.actor)+' · '+esc(e.onBehalf?'Department coordinator':roleLabel[e.role])+' · '+when(e.time)+'</small></li>').join('')+'</ol><div class="actions">'+actions+'</div>');
+ actions+=button('Print gate pass','print','secondary');
+ modal((session.trial?'Test · ':'')+passId(p),'<div class="detailtop"><strong>'+esc(p.name)+'</strong>'+badge(p.status)+'</div>'+progressText(p)+'<dl class="details">'+field('Employee ID',p.employee_code)+field('Submitted by',p.history[0].actor+(p.delegated?(p.history[0].role==='HOD'?' (HOD)':' (coordinator)'):''))+field('Plant',plantName(p.plant))+field('Department',p.department)+field('Pass date',p.pass_date)+field('Expected return',when(p.due))+(p.reason?field('Reason for exit',p.reason):'')+field('Actual exit',when(p.out_at))+field('Actual return',when(p.in_at))+(p.in_at?field('Time outside',Math.floor((p.in_at-p.out_at)/60000)+' min'):'')+'</dl><h3>Pass timeline</h3><ol class="timeline">'+p.history.map(e=>'<li>'+esc(e.label)+(e.note?' · '+esc(e.note):'')+'<small>'+esc(e.actor)+' · '+esc(e.onBehalf&&e.role!=='HOD'?'Department coordinator':roleLabel[e.role])+' · '+when(e.time)+'</small></li>').join('')+'</ol><div class="actions">'+actions+'</div>');
 }
 function exportCsv(){const displayed=[...document.querySelectorAll('[data-act=detail]')].map(b=>passes.find(p=>p.id===Number(b.dataset.v)));
  const rows=[['Pass','Plant','Employee','ID','Submitted by','Request type','Department','Status','Expected return (IST)','Exit (IST)','Return (IST)'],...displayed.map(p=>[passId(p),plantName(p.plant),p.name,p.employee_code,p.history[0].actor,p.delegated?'On behalf':'Self',p.department,p.status,...[p.due,p.out_at,p.in_at].map(t=>t?local(t).replace('T',' '):'')])];
@@ -153,7 +221,7 @@ function exportCsv(){const displayed=[...document.querySelectorAll('[data-act=de
  const url=URL.createObjectURL(new Blob(['\ufeff'+rows.map(r=>r.map(cell).join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download='gate-pass-register.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),500)}
 async function save(path,body,after){if(submitting)return;submitting=true;const d=$('dialog');const buttons=[...d.querySelectorAll('button')];buttons.forEach(b=>b.disabled=true);
  try{const result=await api(path,body);await refresh();if(!session)return;after(result)}
- catch(e){if(session?.manager&&e.status===403)await loginPage('admin',e.message);else if($('error'))$('error').textContent=e.message;else notice(e.message)}
+ catch(e){if(session?.manager&&e.status===403)await loginPage('admin',e.message);else if($('error')){$('error').textContent=e.message;$('error').scrollIntoView({block:'nearest'})}else notice(e.message)}
  finally{submitting=false;buttons.forEach(b=>b.disabled=false)}}
 document.addEventListener('click',e=>{
  const b=e.target.closest('[data-act]');if(!b)return;const a=b.dataset.act,v=b.dataset.v;
@@ -167,16 +235,28 @@ document.addEventListener('click',e=>{
  if(a==='test-start')loginPage('trial');
  if(a==='password')modal('Change admin password',form('password-change',passwordFields(true),'Change password'));
  if(a==='department')editDepartment(v);
+ if(a==='plant-add')modal('Add plant',form('plant-create',input('Plant name','name','','text','maxlength="70"')+'<p class="small-note">The next CH code will be assigned automatically.</p>','Save plant'));
+ if(a==='plant-toggle')togglePlant(v);
+ if(a==='add-stage'){
+   $('route-rows').insertAdjacentHTML('beforeend',routeRow());
+   numberStages();
+   $('route-rows').lastElementChild.querySelector('select').focus();
+ }
+ if(a==='remove-stage'){b.closest('.route-row').remove();numberStages()}
+ if(a==='admin-approve')modal('Approve as admin','<p>Give final approval to '+esc(passId(passes.find(p=>p.id===selected)))+' and complete any remaining HOD steps?</p><div class="actions">'+button('Back','detail','secondary',selected)+button('Confirm approval','admin-confirm','primary')+'</div>');
+ if(a==='admin-confirm')save('manage/approve',{id:selected},r=>detail(r.id));
+ if(a==='print')printPass(selected);
  if(a==='plant-users'||a==='plant-name'){
    plant=Number(v);
    if(a==='plant-users'){page='Users & workers';nav();render()}
-   else modal('Rename plant',form('plant',input('Plant name','name',plantName(plant),'text','maxlength="70"'),'Save plant name'));
+   else modal('Rename plant',form('plant',input('Plant name','name',session.plants.find(p=>p.id===plant).name,'text','maxlength="70"'),'Save plant name'));
  }
- if(a==='page'){page=v;status='';search='';adminFilter=0;nav();render()}
+ if(a==='page'){page=v;status='';search='';adminFilter=0;nav();render();$('title').focus();window.scrollTo(0,0)}
  if(a==='refresh')refresh();if(a==='close')$('dialog').close();
+ if(a==='bulk')openBulk();
  if(a==='add-worker')assign('',true);
  if(a==='assign'||a==='edit')assign(v);if(a==='new')newPass();if(a==='detail')detail(v);if(a==='export')exportCsv();
- if(a==='rename')modal('Rename plant',form('plant',input('Plant name','name',plantName(plant),'text','maxlength="70"'),'Save plant name'));
+ if(a==='rename')modal('Rename plant',form('plant',input('Plant name','name',session.plants.find(p=>p.id===plant).name,'text','maxlength="70"'),'Save plant name'));
  if(a==='disable'){
    const user=members.find(m=>m.email===selected);
    const message=isWorker(user)?' will be removed from the active worker list.':' will lose access to this app.';
@@ -187,10 +267,13 @@ document.addEventListener('click',e=>{
  if(['approve','exit','return','cancel'].includes(a))save('action',{id:selected,action:a},r=>detail(r.id));
 });
 document.addEventListener('change',e=>{
+ if(e.target.id==='mobile-nav')document.querySelector('#navigation [data-v="'+CSS.escape(e.target.value)+'"]').click();
  if(e.target.id==='register-plant'){adminFilter=Number(e.target.value);render()}
  if(e.target.name==='role'){
    const show=e.target.value==='Employee';
    $('coordinator-permission').hidden=!show;
+   $('approval-route').hidden=e.target.value==='Gate';
+   $('approval-route').disabled=e.target.value==='Gate';
    if(!show)$('assignment').elements.coordinator.checked=false;
  }
  if(e.target.id==='recipient'){
@@ -199,8 +282,20 @@ document.addEventListener('change',e=>{
    $('worker-code').disabled=!forWorker;
  }
  if(e.target.id==='plant-select'){plant=Number(e.target.value);render()}if(e.target.id==='status'){status=e.target.value;render()}});
-document.addEventListener('input',e=>{if(e.target.id==='search'){search=e.target.value;render();$('search').focus()}});
-document.addEventListener('submit',e=>{e.preventDefault();const data=Object.fromEntries(new FormData(e.target));switch(e.target.id){
+document.addEventListener('input',e=>{
+ if(e.target.name==='code'&&e.target.form?.id==='assignment'&&!e.target.readOnly){
+   const code=e.target.value.trim().toLowerCase();
+   e.target.form.elements.email.value=code?code+'@chandansteel.net':'';
+ }
+ if(e.target.id==='search'){search=e.target.value;render();$('search').focus()}});
+document.addEventListener('submit',e=>{e.preventDefault();const formData=new FormData(e.target);
+ const data=Object.fromEntries(formData);
+ if(['assignment','worker','department-form'].includes(e.target.id))data.approvers=formData.getAll('approver');
+ switch(e.target.id){
+ case 'plant-create':save('manage/plant',{...data,create:true},r=>{plant=r.plant;$('dialog').close();notice('Plant added')});break;
+ case 'plant-toggle':save('manage/plant-status',{plant:data.plant,enabled:data.enabled==='true'},()=>{$('dialog').close();notice('Plant status updated')});break;
+ case 'first-login':
+ case 'staff-login':signInStaff(e.target);break;
  case 'admin-login':verifyAdmin(e.target,false);break;
  case 'password-change':verifyAdmin(e.target,true);break;
  case 'department-form':save('manage/department',{...data,plant},()=>{$('dialog').close();notice('Department saved')});break;
@@ -208,18 +303,65 @@ document.addEventListener('submit',e=>{e.preventDefault();const data=Object.from
  case 'assignment': {
    const rosterOnly=e.target.id==='worker';
    if(rosterOnly){data.email=selected;data.role='Employee'}
+   if(data.password!==data.confirmPassword){
+     $('error').textContent='Passwords must match.';
+     e.target.elements.confirmPassword.focus();
+     return;
+   }
+   delete data.confirmPassword;
    const coordinator=data.role==='Employee' && data.coordinator==='on';
-   save('manage/member',{...data,rosterOnly,coordinator,shopFloor:data.shopFloor==='on'},()=>{
+   save('manage/member',{...data,currentEmail:selected,rosterOnly,coordinator,shopFloor:data.shopFloor==='on'},()=>{
      $('dialog').close();plant=Number(data.plant);render();notice(rosterOnly?'Worker saved':'User assignment saved');
    });
    break;
  }
  case 'plant':save('manage/plant',{...data,plant},()=>{$('dialog').close();notice('Plant renamed')});break;
- case 'request':save('passes',{...data,key:requestKey,due:Date.parse(data.due+':00+05:30')},r=>detail(r.id));break;
+ case 'request':
+    if(data.workerCode&&session.member.role==='HOD'&&!session.trial){
+      const separator=data.workerCode.indexOf(':');
+      data.workerPlant=Number(data.workerCode.slice(0,separator));
+      data.workerCode=data.workerCode.slice(separator+1);
+    }
+    save('passes',{...data,key:requestKey,due:Date.parse(data.due+':00+05:30')},r=>detail(r.id));break;
  case 'reject':save('action',{id:selected,action:'reject',reason:data.reason},r=>detail(r.id));break;
 }});
-$('date').textContent=new Intl.DateTimeFormat('en-GB',{day:'numeric',month:'short',year:'numeric',timeZone:'Asia/Kolkata'}).format(new Date());
+$('date').innerHTML=icon('calendar')+new Intl.DateTimeFormat('en-GB',{day:'numeric',month:'short',year:'numeric',timeZone:'Asia/Kolkata'}).format(new Date());
 let adminFilter=0;
 loginPage(location.pathname==='/admin'?'admin':location.pathname==='/test'?'trial':'staff');
-setInterval(()=>{if(session&&!document.hidden&&!$('dialog').open&&document.activeElement?.id!=='search')refresh()},15000);
-window.addEventListener('focus',()=>{if(session&&!$('dialog').open)refresh()});
+setInterval(()=>{if(session&&page!=='HRMS integration'&&!document.hidden&&!$('dialog').open&&document.activeElement?.id!=='search')refresh()},15000);
+window.addEventListener('focus',()=>{if(session&&page!=='HRMS integration'&&!$('dialog').open)refresh()});
+
+
+async function printPass(id) {
+ const dialog=$('dialog');
+ try {
+   const latest=await api(session.manager?'manage/passes':'passes');
+   if(!dialog.open||selected!==id)return;
+   const p=latest.find(record=>record.id===id);
+   if(!p)throw Error('This pass is no longer available to your account.');
+   const stamp=t=>t?new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Kolkata',dateStyle:'medium',timeStyle:'short'}).format(t):'';
+   const field=(label,value)=>'<div><span>'+esc(label)+'</span><strong>'+esc(value)+'</strong></div>';
+   const decisions=p.history.filter(e=>e.decision==='approve'||e.label==='Approved by HOD');
+   const approved=decisions.map(e=>e.actor+' · '+stamp(e.time)).join(' / ');
+   const status=(session.trial?'SAMPLE · ':'')+p.status.toUpperCase()
+     +(p.paused?' · PLANT DISABLED':'');
+   const movement=(name,value)=>'<div><b>'+name+' TIME</b> '+esc(stamp(value))+'<span>Gate staff signature</span></div>';
+   const output=document.createElement('article');
+   output.id='print-pass';
+   output.innerHTML='<div class="paper-top"><div><b>CHANDAN STEEL LTD.</b><div>'+esc(plantName(p.plant))+'</div></div>'
+     +'<div><b>EMPLOYEE GATE PASS</b><div>'+esc(passId(p))+'</div></div></div>'
+     +'<div class="paper-row facts">'+field('Status',status)+field('Pass date',p.pass_date)+field('Expected return (IST)',stamp(p.due))+'</div>'
+     +'<div class="paper-row">'+field('Employee',p.name)+field('Employee ID',p.employee_code)+field('Department',p.department)+'</div>'
+     +'<div class="paper-row purpose">'+field('Reason for exit',p.reason||'Restricted to employee and approvers')+'</div>'
+     +'<div class="paper-row decisions">'+field('Submitted by',p.history[0].actor)+field('Approval history',approved||'No approval recorded')+'</div>'
+     +'<div class="movement">'+movement('OUT',p.out_at)+movement('IN',p.in_at)+'</div>';
+   document.body.append(output);
+   dialog.close();
+   const restore=()=>{
+     output.remove();
+     if(session&&selected===id&&!dialog.open)dialog.showModal();
+   };
+   window.addEventListener('afterprint',restore,{once:true});
+   try{window.print()}catch(error){restore();throw error}
+ } catch(error){$('error').textContent=error.message}
+}
