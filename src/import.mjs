@@ -89,9 +89,10 @@ async function validateRoster(run,location,csv){
   for(const row of rows){
     const {line,plant,code,name,department,role,shop,errors}=row;
     if(row.master){
-      const accepted=[location.name,location.code,location.code+' · '+location.name];
+      const cleanName=location.name.replace(/^\d+\/\d+\s+/,'');
+      const accepted=[location.name,cleanName,location.code,location.code+' · '+location.name,location.code+' · '+cleanName];
       if(!plant||!accepted.some(label=>cleanHeader(label)===cleanHeader(plant)))
-        errors.push('Branch Name must match '+location.name+' ('+location.code+').');
+        errors.push('Branch Name must match '+cleanName+' ('+location.code+').');
     }else if(plant.toUpperCase()!==location.code)errors.push('Plant Code must be '+location.code+'.');
     errors.push(...profileErrors(row));
     const email=code.toLowerCase()+'@chandansteel.net';

@@ -49,7 +49,7 @@ async function loginPage(tab='staff',warning=''){
  }
  clearTimeout(toastTimer);
  $('toast').className='';
- adminFilter=0;
+ resetRegister();departmentSearch='';employeeSearch='';
  workspaceMode='';trialRole='';adminProof='';session=null;
  passes=[];members=[];mappings=[];selected=null;status='';search='';page='';plant=1;
  if($('dialog').open)$('dialog').close();
@@ -192,65 +192,201 @@ function togglePlant(id){
    +'<input type="hidden" name="plant" value="'+item.id+'"><input type="hidden" name="enabled" value="'+(!item.enabled)+'">',label));
 }
 function activeHods(){
- return members.filter(m=>m.enabled&&m.role==='HOD'&&plantActive(m.plant));
+ return members.filter(m=>m.enabled&&(m.role==='HOD'||m.reports)&&plantActive(m.plant));
 }
+let hodListId=0;
+const hodTitle=h=>h.employee_code+' · '+h.name;
+const hodLocation=h=>h.department+' · '+plantName(h.plant);
 function routeRow(address=''){
- const choices=activeHods().map(h=>[h.email,h.name+' · '+h.employee_code+' · '+h.department+' · '+plantName(h.plant)]);
- if(address&&!choices.some(([email])=>email===address))choices.push([address,address+' (unavailable)']);
- return '<div class="route-row"><label><span class="stage-number"></span><select name="approver" required>'
-   +opts([['','Choose an HOD'],...choices],address)+'</select></label>'+button('Remove','remove-stage','rowlink')+'</div>';
+ const h=activeHods().find(m=>m.email===address);
+ const id='hod-options-'+(++hodListId);
+ return '<div class="route-row"><label><span class="stage-number"></span>'+
+   '<input class="hod-search" type="search" required role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="'+id+
+   '" autocomplete="off" spellcheck="false" placeholder="Search employee code or name" value="'+esc(h?hodTitle(h):address)+'"></label>'+
+   button('Remove','remove-stage','rowlink')+'<input type="hidden" name="approver" value="'+esc(address)+'">'+
+   '<small class="hod-info" aria-live="polite">'+esc(h?hodLocation(h):address?'Unavailable HOD — choose a replacement':'')+'</small>'+
+   '<div class="hod-options" role="listbox" aria-label="Eligible HODs" id="'+id+'" hidden></div></div>';
 }
-function routeEditor(addresses,personal=false){
+function closeHodList(input){
+ input.setAttribute('aria-expanded','false');
+ input.removeAttribute('aria-activedescendant');
+ $(input.getAttribute('aria-controls')).hidden=true;
+}
+function setHod(input,h){
+ const row=input.closest('.route-row');
+ row.querySelector('[name=approver]').value=h?.email||'';
+ input.setCustomValidity(h?'':'Choose an HOD from the results or enter an exact employee code.');
+ row.querySelector('.hod-info').textContent=h?hodLocation(h):'';
+}
+function showHods(input,editing){
+ const list=$(input.getAttribute('aria-controls'));
+ const query=editing?input.value.trim().toUpperCase():'';
+ const code=h=>h.employee_code.toUpperCase();
+ const matches=activeHods().filter(h=>code(h).includes(query)||h.name.toUpperCase().includes(query));
+ const rank=h=>code(h)===query?0:code(h).startsWith(query)?1:code(h).includes(query)?2:3;
+ if(query)matches.sort((a,b)=>rank(a)-rank(b));
+ const exact=matches.filter(h=>query&&code(h)===query);
+ if(editing)setHod(input,exact.length===1?exact[0]:null);
+ list.innerHTML=matches.map((h,i)=>'<div id="'+list.id+'-'+i+'" role="option" aria-selected="false" data-email="'+esc(h.email)+'">'+
+   '<strong>'+esc(hodTitle(h))+'</strong><small class="sub">'+esc(hodLocation(h))+'</small></div>').join('')||
+   '<div role="status">No eligible HOD found.</div>';
+ list.hidden=false;
+ list.scrollTop=0;
+ input.removeAttribute('aria-activedescendant');
+ input.setAttribute('aria-expanded','true');
+}
+function chooseHod(option){
+ const input=option.closest('.route-row').querySelector('.hod-search');
+ const h=activeHods().find(m=>m.email===option.dataset.email);
+ if(!h)return;
+ setHod(input,h);
+ input.value=hodTitle(h);
+ input.focus();
+ closeHodList(input);
+}
+document.addEventListener('input',e=>{
+ if(e.target.matches('.hod-search'))showHods(e.target,true);
+});
+document.addEventListener('mousedown',e=>{
+ if(e.target.closest('.hod-options [role=option]'))e.preventDefault();
+});
+document.addEventListener('click',e=>{
+ const option=e.target.closest('.hod-options [role=option]');
+ if(option)chooseHod(option);
+ else if(e.target.matches('.hod-search')){
+   const selected=e.target.closest('.route-row').querySelector('[name=approver]').value;
+   if(e.target.getAttribute('aria-expanded')==='false')showHods(e.target,!selected);
+   if(selected)e.target.select();
+ }
+});
+document.addEventListener('focusout',e=>{
+ if(!e.target.matches('.hod-search')||!e.target.isConnected)return;
+ const input=e.target;
+ const email=input.closest('.route-row').querySelector('[name=approver]').value;
+ const h=email&&activeHods().find(m=>m.email===email);
+ if(h)input.value=hodTitle(h);
+ closeHodList(input);
+});
+document.addEventListener('keydown',e=>{
+ const input=e.target;
+ if(!input.matches('.hod-search'))return;
+ const list=$(input.getAttribute('aria-controls'));
+ if(e.key==='Escape'&&!list.hidden){e.preventDefault();closeHodList(input);return}
+ if(!['ArrowDown','ArrowUp','Enter'].includes(e.key))return;
+ e.preventDefault();
+ if(list.hidden){
+   if(e.key==='Enter')return;
+   showHods(input,!input.closest('.route-row').querySelector('[name=approver]').value);
+ }
+ const options=[...list.querySelectorAll('[role=option]')];
+ if(!options.length)return;
+ const current=options.findIndex(o=>o.getAttribute('aria-selected')==='true');
+ if(e.key==='Enter'){chooseHod(options[Math.max(current,0)]);return}
+ const next=options[current<0?(e.key==='ArrowDown'?0:options.length-1):(current+(e.key==='ArrowDown'?1:-1)+options.length)%options.length];
+ if(current>=0)options[current].setAttribute('aria-selected','false');
+ next.setAttribute('aria-selected','true');
+ input.setAttribute('aria-activedescendant',next.id);
+ next.scrollIntoView({block:'nearest'});
+});
+function routeEditor(route,personal=false){
+ const addresses=route.any??route;
  return '<fieldset id="approval-route"><legend>'+(personal?'Individual approval order':'HOD approval order')+'</legend>'
-   +'<p class="small-note">'+(personal?'Leave empty to use the department’s approval order.':'Every listed HOD must approve in order. An empty list leaves approval to the admin.')
-   +' Changes apply to pending and new passes.</p><div id="route-rows">'+addresses.map(routeRow).join('')+'</div>'
+   +'<p class="small-note">'+(personal?'Leave empty to use the department’s approval order.':'Individual approval rules take priority. An empty department list leaves approval to the admin.')
+   +' Changes apply to pending and new passes.</p>'
+   +'<div id="approval-rule"><label>Approval rule<select name="approvalMode" id="approval-mode">'+
+      opts([['ordered','AND — All HODs in order'],['any','OR — Any one HOD']],route.any?'any':'ordered')+
+      '</select></label><p id="approval-help" class="small-note"></p></div>'
+   +'<div id="route-rows">'+addresses.map(routeRow).join('')+'</div>'
    +button('Add HOD','add-stage','secondary')+'</fieldset>';
 }
 function numberStages(){
- document.querySelectorAll('.stage-number').forEach((e,i)=>e.textContent='HOD '+(i+1));
+ const labels=document.querySelectorAll('.stage-number');
+ const any=$('approval-mode')?.value==='any';
+ if($('approval-rule')){
+   $('approval-rule').hidden=labels.length<2;
+   $('approval-help').textContent=any?'All listed HODs can act immediately. The first approval or rejection is final.':'Each HOD must approve before the next HOD can act.';
+ }
+ labels.forEach((e,i)=>e.textContent=(i&&any?'OR · ':'')+'HOD '+(i+1));
 }
-function departmentList(){
+function departmentList(id=plant){
  const names=new Map();
- const active=members.filter(m=>m.plant===plant&&m.enabled);
- for(const m of active)names.set(m.department.toLowerCase(),{name:m.department});
- for(const d of mappings.filter(d=>d.plant===plant))names.set(d.name.toLowerCase(),d);
+ const staff=members.filter(m=>m.plant===id&&m.enabled);
+ for(const m of staff){
+   const key=m.department.toLowerCase();
+   if(!names.has(key))names.set(key,{name:m.department,people:[]});
+   names.get(key).people.push(m);
+ }
+ for(const d of mappings.filter(d=>d.plant===id)){
+   const key=d.name.toLowerCase();
+   names.set(key,{...d,people:names.get(key)?.people||[]});
+ }
  return [...names.values()].sort((a,b)=>a.name.localeCompare(b.name)).map(d=>{
-   const inDept=m=>m.department.toLowerCase()===d.name.toLowerCase();
-   const addresses=d.approvers?JSON.parse(d.approvers):d.plant?(d.hod_email?[d.hod_email]:[])
-     :active.filter(m=>m.role==='HOD'&&inDept(m)).map(m=>m.email);
-   return {...d,addresses,count:active.filter(inDept).length};
+   const route=d.approvers?JSON.parse(d.approvers):d.plant?(d.hod_email?[d.hod_email]:[])
+     :d.people.filter(m=>m.role==='HOD').map(m=>m.email);
+   const addresses=route.any??route;
+   return {...d,id,addresses,any:!!route.any||(!d.plant&&addresses.length>1)};
  });
 }
 function renderDepartments(){
- const enabled=plantActive(plant);
- heading('Departments & HODs','Assign approvers from any active plant or department.',enabled?button('Add department','department','primary'):'');
- const heads=activeHods();
- const rows=departmentList().map(d=>{
-   const chain=d.addresses.map((email,i)=>{
-     const person=heads.find(m=>m.email===email);
-     return '<div>'+ (i+1)+'. '+(person?esc(person.name)+' · '+esc(plantName(person.plant)):'<span class="warn">Unavailable HOD</span>')+'</div>';
-   }).join('');
-   return '<tr><td><strong>'+esc(d.name)+'</strong></td><td>'+d.count+'</td><td>'
-    +(chain||'<span class="warn">Admin only</span>')+(!d.plant&&d.addresses.length>1?'<small class="sub">Any listed HOD until configured</small>':'')
-    +'</td><td>'+(enabled?button('Assign HOD','department','rowlink',d.name):'Disabled')+'</td></tr>';
- });
- $('workspace').innerHTML='<section class="panel admin-table"><div class="panel-head">'+plantSelect()+'</div>'+table(['Department','Staff','Approval order','Mapping'],rows,'Add a department or assign users to this plant.')+'</section>';
+ heading('Departments & HODs','Search across plants by employee, HOD or department.',plantActive(plant)?button('Add department','department','primary'):'');
+ $('workspace').innerHTML='<section class="panel admin-table"><div class="panel-head dept-tools">'+plantSelect()+
+   '<div class="lookup">'+icon('search')+'<input type="search" class="search" id="department-search" aria-label="Search departments and people across all plants" placeholder="Employee code, name or department" value="'+esc(departmentSearch)+'"></div></div><div id="department-results"></div></section>';
+ renderDepartmentRows();
 }
-function editDepartment(name){
- const d=departmentList().find(d=>d.name===name);
- const fields='<p>'+esc(plantName(plant))+'</p>'+input('Department name','name',name,'text',name?'readonly':'maxlength="80"')
-   +routeEditor(d?.addresses||[]);
+function renderDepartmentRows(){
+ const query=departmentSearch.trim().toLowerCase();
+ const byEmail=new Map(members.map(m=>[m.email,m]));
+ const matches=m=>m&&[m.name,m.employee_code,m.email].some(v=>v?.toLowerCase().includes(query));
+ const data=query?session.plants.flatMap(p=>departmentList(p.id)):departmentList();
+ const rows=[];
+ for(const d of data){
+   const people=query?d.people.filter(matches):[];
+   if(query&&!people.length&&!d.name.toLowerCase().includes(query)&&!d.addresses.some(e=>matches(byEmail.get(e))))continue;
+   const chain=d.addresses.map((email,i)=>{
+     const person=byEmail.get(email);
+     return '<div>'+(d.any?'':(i+1)+'. ')+(person?esc(hodTitle(person))+' · '+esc(plantName(person.plant)):'')+
+       (!person?.enabled||!plantActive(person.plant)||!(person.role==='HOD'||person.reports)?'<span class="warn"> Unavailable HOD</span>':'')+'</div>';
+   }).join('');
+   rows.push('<tr><td><strong>'+esc(d.name)+'</strong>'+(query?'<small class="sub">'+esc(plantName(d.id))+'</small>':'')+'</td><td>'+d.people.length+
+     people.slice(0,4).map(m=>'<small class="sub">'+esc(hodTitle(m))+'</small>').join('')+(people.length>4?'<small class="sub">+'+(people.length-4)+' more</small>':'')+'</td><td>'+
+     (d.addresses.length>1?'<strong>'+(d.any?'OR — Any one HOD':'AND — All HODs in order')+'</strong>':'')+
+     (chain||'<span class="warn">Admin only</span>')+(!d.plant&&d.addresses.length>1?'<small class="sub">Until configured</small>':'')+
+     '</td><td data-plant="'+d.id+'">'+(plantActive(d.id)?button('Assign HOD','department','rowlink',d.name):'Disabled')+'</td></tr>');
+ }
+ $('department-results').innerHTML=(query?'<p class="dept-count">'+rows.length+' departments across all plants</p>':'')+
+   table(['Department','Staff','Approval order','Mapping'],rows,query?'No department or person matches this search.':'Add a department or assign users to this plant.');
+}
+function editDepartment(name,id=plant){
+ const d=departmentList(id).find(d=>d.name===name);
+ const fields='<input type="hidden" name="plant" value="'+id+'"><p>'+esc(plantName(id))+'</p>'+input('Department name','name',name,'text',name?'readonly':'maxlength="80"')
+   +routeEditor(d?.any?{any:d.addresses}:d?.addresses||[]);
  modal(name?'Assign HOD':'Add department',form('department-form',fields,'Save department'));
  numberStages();
 }
 function adminDashboard(){
- const active=members.filter(m=>m.enabled);
- heading('Admin overview','Live gate passes and staffing across all '+session.plants.length+' plants.',button('Review approvals','page','primary','Approvals'));
- const counts=metrics([['Currently out',passes.filter(p=>p.status==='Out').length,'Across all plants'],['Pending',passes.filter(p=>p.status==='Pending').length,'Awaiting a decision'],['Active staff',active.length,'Including shop-floor workers']]);
- const rows=session.plants.map(p=>{
-   const staff=active.filter(u=>u.plant===p.id);
-   const list=passes.filter(v=>v.plant===p.id);
-   return '<tr><td><span class="plantcode">'+esc(p.code)+'</span><strong>'+esc(p.name)+'</strong>'+(p.enabled?'':'<small class="sub">Disabled</small>')+'</td><td>'+staff.length+'</td><td>'+list.filter(v=>v.status==='Pending').length+'</td><td>'+list.filter(v=>v.status==='Out').length+'</td><td>'+button('Manage','plant-users','rowlink',p.id)+'</td></tr>';
+ const staff=members.filter(m=>m.enabled);
+ const enabled=session.plants.filter(p=>p.enabled).length;
+ const now=Date.now(),day=today();
+ const out=passes.filter(p=>p.status==='Out'),pending=passes.filter(p=>p.status==='Pending');
+ const late=out.filter(p=>p.due<now).sort((a,b)=>a.due-b.due);
+ const returned=passes.filter(p=>p.in_at&&local(p.in_at).slice(0,10)===day);
+ heading('Admin overview',enabled+' active plants · '+staff.length.toLocaleString('en-IN')+' active staff · Plant time (IST)',button('Open register','page','primary','Pass register'));
+ const cards=[['Pending approval',pending.length,'Review requests','clock','Pending'],['Currently out',out.length,'View exits','exit','Out'],['Overdue',late.length,'Past expected return','clock','Overdue'],['Returned today',returned.length,'View returns','back','Returned today']];
+ const kpis=cards.map(([label,count,caption,symbol,key])=>'<button class="dash-card" data-act="dash-filter" data-v="'+key+'"><span>'+label+'</span>'+icon(symbol)+'<b>'+count+'</b><small>'+caption+' →</small></button>').join('');
+ const week=Array.from({length:7},(_,i)=>{
+   const date=local(now-(6-i)*86400000).slice(0,10);
+   return {date,exits:passes.filter(p=>p.out_at&&local(p.out_at).startsWith(date)).length,returns:passes.filter(p=>p.in_at&&local(p.in_at).startsWith(date)).length};
  });
- $('workspace').innerHTML=counts+'<section class="panel admin-table"><div class="panel-head"><h2>Plant overview</h2>'+button('Manage plants','page','secondary','Plants')+'</div>'+table(['Plant','Staff','Pending','Out','Access'],rows,'')+'</section>';
+ const peak=Math.max(1,...week.flatMap(d=>[d.exits,d.returns]));
+ const bars=week.map(d=>'<div class="dash-day" title="'+d.date+'"><div>'+[d.exits,d.returns].map((n,i)=>'<i aria-label="'+n+(i?' returns':' exits')+'" style="height:'+Math.max(2,Math.round(n*90/peak))+'px"><b>'+n+'</b></i>').join('')+'</div><span>'+(d.date===day?'Today':new Date(d.date).toLocaleDateString('en-IN',{day:'numeric',month:'short',timeZone:'UTC'}))+'</span></div>').join('');
+ const queue=[...late,...pending.slice().sort((a,b)=>a.updated-b.updated)].slice(0,4);
+ const alerts=queue.map(p=>'<button class="dash-item" data-act="detail" data-v="'+p.id+'"><span><strong>'+esc(p.name)+'</strong><small>'+esc(plantName(p.plant))+' · '+passId(p)+'</small></span>'+badge(p.status==='Out'?'Overdue':'Pending')+'</button>').join('');
+ const totals=session.plants.map(p=>({p,staff:staff.filter(m=>m.plant===p.id).length,
+   pending:pending.filter(m=>m.plant===p.id).length,out:out.filter(m=>m.plant===p.id).length,
+   late:late.filter(m=>m.plant===p.id).length,returned:returned.filter(m=>m.plant===p.id).length}));
+ const rows=totals.sort((a,b)=>b.late-a.late||b.pending-a.pending||b.out-a.out||b.staff-a.staff).map(({p,staff,pending,out,late,returned})=>
+   '<tr><td><span class="plantcode">'+esc(p.code)+'</span><strong>'+esc(p.name)+'</strong>'+(p.enabled?'':'<small class="sub">Disabled</small>')+'</td><td>'+staff+'</td><td>'+pending+'</td><td>'+out+'</td><td class="'+(late?'warn':'')+'">'+late+'</td><td>'+returned+'</td><td>'+button('Register','dash-plant','rowlink',p.id)+button('Staff','plant-users','rowlink',p.id)+'</td></tr>');
+ $('workspace').innerHTML='<div class="dash-kpis">'+kpis+'</div><div class="dash-panels"><section class="panel"><div class="panel-head"><div><h2>Gate movements</h2><p>Last 7 days</p></div><div class="dash-key">Exits <span>Returns</span></div></div><div class="dash-chart">'+bars+'</div></section>'+
+   '<section class="panel"><div class="panel-head"><h2>Needs attention</h2>'+button('Approvals','page','rowlink','Approvals')+'</div>'+(alerts||'<p class="dash-empty">No overdue returns or pending approvals.</p>')+'</section></div>'+
+   '<section class="panel admin-table"><div class="panel-head"><h2>Activity by plant</h2>'+button('Manage plants','page','secondary','Plants')+'</div>'+table(['Plant','Staff','Pending','Out','Overdue','Back today','View'],rows,'')+'</section>';
 }

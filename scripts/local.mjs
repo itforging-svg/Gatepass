@@ -1,66 +1,17 @@
-// Local preview only. No hosted identity, network services or production data.
+import {connect,database,workerDb} from './gatepass-db.mjs';
 import { createHrms } from './hrms.mjs';
 import { randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
 import { createServer } from 'node:http';
-import { DatabaseSync } from 'node:sqlite';
-import { mkdirSync, readFileSync, readdirSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import worker, { plantMaster } from '../dist/server/index.js';
+import worker from '../dist/server/index.js';
 
 const host = '127.0.0.1';
 const port = 8174;
 const origin = 'http://' + host + ':' + port;
 const owner = 'admin@gatepass.test';
-const folder = join(process.env.LOCALAPPDATA || homedir(), 'GatePass', 'LocalPreview');
-mkdirSync(folder, { recursive: true });
-const sql = new DatabaseSync(join(folder, 'preview.sqlite'));
-const migrations = fileURLToPath(new URL('../drizzle/', import.meta.url));
-sql.exec('CREATE TABLE IF NOT EXISTS applied_migrations (name TEXT PRIMARY KEY)');
-for (const name of readdirSync(migrations).filter(f => f.endsWith('.sql')).sort()) {
-  if (sql.prepare('SELECT 1 FROM applied_migrations WHERE name = ?').get(name)) continue;
-  sql.exec('BEGIN IMMEDIATE');
-  try {
-    sql.exec(readFileSync(join(migrations, name), 'utf8'));
-    sql.prepare('INSERT INTO applied_migrations VALUES (?)').run(name);
-    sql.exec('COMMIT');
-  } catch (error) {
-    sql.exec('ROLLBACK');
-    throw error;
-  }
-}
-
-// Fill only missing entries so administrator edits survive restarts.
-const addPlant = sql.prepare('INSERT INTO plant_names(plant,name) VALUES(?,?) ON CONFLICT(plant) DO NOTHING');
-for (const plant of plantMaster) addPlant.run(plant.id,plant.name);
-
-// Match the subset of the D1 statement API used by the Site worker.
-const DB = {
-  batch(statements) {
-    sql.exec('BEGIN IMMEDIATE');
-    try {
-      const results = statements.map(item => item.run());
-      sql.exec('COMMIT');
-      return results;
-    } catch (error) {
-      sql.exec('ROLLBACK');
-      throw error;
-    }
-  },
-  prepare(query) {
-    const statement = sql.prepare(query);
-    let args = [];
-    return {
-      bind(...values) { args = values; return this; },
-      first() { return statement.get(...args) || null; },
-      all() { return { results: statement.all(...args) }; },
-      run() { return { meta: statement.run(...args) }; }
-    };
-  }
-};
-
+const pool=await connect();
+const sql=database(pool);
+const DB=workerDb(sql);
 const derive = promisify(scrypt);
 const sessions = new Map();
 const failures = new Map();
@@ -78,10 +29,10 @@ async function hashPassword(password) {
 
 const defaultPassword = '123456';
 // Upgrade only existing staff without a credential. Roster-only workers have no login.
-const legacy = sql.prepare("SELECT email FROM members WHERE email LIKE '%@%' AND password_hash IS NULL").all();
+const legacy = await sql.prepare("SELECT email FROM members WHERE email LIKE '%@%' AND password_hash IS NULL").all();
 for (const {email} of legacy) {
   const hash = await hashPassword(defaultPassword);
-  sql.prepare('UPDATE members SET password_hash=? WHERE email=? AND password_hash IS NULL').run(hash,email);
+  await sql.prepare('UPDATE members SET password_hash=? WHERE email=? AND password_hash IS NULL').run(hash,email);
 }
 
 function forgetSessions(email) {
@@ -90,10 +41,10 @@ function forgetSessions(email) {
   }
 }
 
-function staffAccount(token) {
+async function staffAccount(token) {
   const session = sessions.get(token);
   if (!session) return null;
-  const row = sql.prepare('SELECT password_hash FROM members WHERE email=? AND enabled=1').get(session.email);
+  const row = await sql.prepare('SELECT password_hash FROM members WHERE email=? AND enabled=1').get(session.email);
   if (Date.now() >= session.expires || row?.password_hash !== session.hash) {
     sessions.delete(token);
     return null;
@@ -118,7 +69,7 @@ async function signIn(body, res) {
   }
   attempt.count++;
   failures.set(code, attempt);
-  const row = sql.prepare(`SELECT email, password_hash FROM members
+  const row = await sql.prepare(`SELECT email, password_hash FROM members
     WHERE employee_code=? COLLATE NOCASE AND enabled=1 AND password_hash IS NOT NULL
     AND email LIKE '%@%'`).get(code);
   const [salt, expected] = row ? row.password_hash.split(':') : [dummySalt, ''];
@@ -131,7 +82,7 @@ async function signIn(body, res) {
       return res.writeHead(400).end(JSON.stringify({error:'Choose a personal password of 12 to 128 characters.'}));
     }
     const replacement = await hashPassword(data.newPassword);
-    const result = sql.prepare('UPDATE members SET password_hash=? WHERE email=? AND enabled=1 AND password_hash=?')
+    const result = await sql.prepare('UPDATE members SET password_hash=? WHERE email=? AND enabled=1 AND password_hash=?')
       .run(replacement,row.email,row.password_hash);
     if (!result.changes) return deny();
     forgetSessions(row.email);
@@ -178,7 +129,7 @@ const server = createServer(async (req, res) => {
     const mode = headers.get('X-Gate-Mode');
     // The admin route also requires the existing admin proof in the worker.
     const localEntry = url.pathname === '/api/login' || mode === 'admin' || mode === 'trial';
-    const email = localEntry ? owner : staffAccount(token);
+    const email = localEntry ? owner : await staffAccount(token);
     if (url.pathname.startsWith('/api/') && email) {
       headers.set('oai-authenticated-user-id', 'local:' + email);
       headers.set('oai-authenticated-user-email', email);
@@ -194,7 +145,7 @@ const server = createServer(async (req, res) => {
   }
 });
 server.listen(port, host, () => {
-  console.log('Gatepass local preview: ' + origin + '/login');
+  console.log('Gatepass SQL Server · ' + origin + '/login');
   const check=()=>hrms.tick().catch(()=>console.error('HRMS sync failed. Check Admin > HRMS integration.'));
   const timer=setInterval(check,30000);
   server.once('close',()=>clearInterval(timer));

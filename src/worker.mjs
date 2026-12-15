@@ -1,21 +1,28 @@
 export const plantMaster = [
-  'Steel Melting Shop',
-  'Rolling Mill - 16"',
-  'Break Down Mill',
-  'Rebar Plant - Annealing & Pickling',
-  'Bright Bar',
-  'Angle Bar Plant',
-  'Steel Melting Shop 2',
-  'Wires',
-  'Wire Rod',
-  'NSTP',
-  'Forging',
-  'Back Office, Mumbai'
+  '3/13 SMS DIVISON',
+  '4/25 Brightbar_Rolling Mill',
+  '3/32 LONG PRODUCTS',
+  '3/19 COMMON SERVICE GROUP',
+  '3/12 BRIGHT BAR',
+  '3/15 ANGLE & FLAT BAR',
+  '4/24 SMS',
+  '3/17 WIRE PLANT',
+  '3/18 WIRE ROD MILL',
+  '3/16 NSTP',
+  '3/14 FORGING',
+  '3/22 MUMBAI OFFICE',
+  '2/2 Head Office',
+  '2/3 Unnamed',
+  '3/11 HEAD OFFICE',
+  '4/26 Angle_Flatbar',
+  '4/27 Seamless Tubes & Pipes',
+  null, // CH18 merged into CH11. Keep CH19 and later codes stable.
+  '4/30 Common_Service_Group'
 ].map((name,index) => ({
   id: index + 1,
   code: 'CH' + String(index + 1).padStart(2,'0'),
   name
-}));
+})).filter(p=>p.name);
 
 const roleNames=['Employee','HOD','Gate'];
 const istDay=stamp=>new Date(stamp+19800000).toISOString().slice(0,10);
@@ -30,12 +37,12 @@ const personSql = "COALESCE(person_id, uid, 'roster:' || email)";
 const supervised = `worker.role='Employee' AND (
   (actor.coordinator=1 AND worker.shop_floor=1 AND worker.email<>actor.email AND worker.plant=actor.plant AND worker.department=actor.department)
   OR (actor.role='HOD' AND worker.route IS NULL AND worker.plant=actor.plant AND worker.department=actor.department)
-  OR EXISTS (SELECT 1 FROM json_each(worker.route) WHERE value=actor.email))`;
+  OR EXISTS (SELECT 1 FROM json_each(COALESCE(json_extract(worker.route,'$.any'),worker.route)) WHERE value=actor.email))`;
 function scope(member, uid) {
   if (member.role === 'HOD') {
     if (member.trial) return ['plant=? AND department=?', [member.plant, member.department]];
     return [`((?=0 AND route IS NULL AND plant=? AND department=?) OR
-      EXISTS (SELECT 1 FROM json_each(route) WHERE value=?) OR uid=? OR requested_by=?)`,
+      EXISTS (SELECT 1 FROM json_each(COALESCE(json_extract(route,'$.any'),route)) WHERE value=?) OR uid=? OR requested_by=?)`,
       [member.reports||0,member.plant,member.department,member.email,member.person,uid]];
   }
   if (member.role === 'Gate') return ['plant=?', [member.plant]];
@@ -70,14 +77,22 @@ async function digest(text) {
   const bytes = await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text));
   return Array.from(new Uint8Array(bytes),v=>v.toString(16).padStart(2,'0')).join('');
 }
+function encodeApprovalRule(addresses,mode='ordered'){
+  if(!['ordered','any'].includes(mode))fail(400,'Choose an approval rule.');
+  return JSON.stringify(mode==='any'&&addresses.length>1?{any:addresses}:addresses);
+}
 function approvalProgress(pass, history) {
   const initiator = history[0]?.role==='HOD' ? history[0].email : null;
-  const route = pass.route ? JSON.parse(pass.route).filter(address=>address!==initiator) : null;
+  const saved=pass.route?JSON.parse(pass.route):null;
+  const addresses=(saved?.any??saved)?.filter(address=>address!==initiator);
+  // A pending pass switched to OR still needs an explicit decision.
+  if(saved?.any)return {route:addresses.length?[addresses]:[],completed:0,any:true};
+  const route=addresses?.map(address=>[address])??null;
   let completed = 0;
   // Reassignment keeps the completed prefix of the new approval order.
   if (route) {
     for (const event of history) {
-      if (event.decision === 'approve' && event.role === 'HOD' && event.email === route[completed]) completed++;
+      if (event.decision === 'approve' && event.role === 'HOD' && route[completed]?.includes(event.email)) completed++;
     }
   }
   return {route,completed};
@@ -88,14 +103,15 @@ function displayPass(p,member,uid,heads,active) {
   view.history=JSON.parse(history);
   view.initiated=requested_by===uid;
   view.delegated=Boolean(view.history[0]?.onBehalf);
-  const {route,completed}=approvalProgress(p,view.history);
+  const {route,completed,any}=approvalProgress(p,view.history);
   view.paused=!active.has(p.plant);
   view.canDecide=!view.paused && (member.role==='Admin' ||
     (member.role==='HOD' && active.has(member.plant) && owner!==member.person && requested_by!==uid &&
-      (!route || route[completed]===member.email)));
+      (!route || !!route[completed]?.includes(member.email))));
   if (p.status==='Pending' && route) {
-    view.steps=route.map((address,index)=>({
-      name:heads.get(address)||'Unavailable HOD',done:index<completed
+    view.anyHod=!!any;
+    view.steps=route.map((group,index)=>({
+      name:group.map(address=>heads.get(address)||'Unavailable HOD').join(' OR '),done:index<completed
     }));
   }
   view.status=p.status==='Approved'&&p.pass_date<istDay(Date.now())?'Expired':p.status;
@@ -145,7 +161,7 @@ async function api(req,env,url){
  if(trial)member=trialMember(req.headers.get('X-Gate-Trial'));
  if(mode==='staff'){
    if(path==='/api/session')await run("UPDATE members SET person_id=COALESCE(person_id,'roster:' || email),uid=? WHERE email=? AND uid IS NULL AND enabled=1 AND email LIKE '%@%'",identity,accountEmail).run();
-   member=await run(`SELECT email,name,employee_code,plant,department,CASE WHEN reports=1 THEN 'HOD' ELSE role END AS role,reports,coordinator,
+   member=await run(`SELECT email,name,employee_code,plant,department,CASE WHEN reports=1 THEN 'HOD' ELSE role END AS role,reports,coordinator,register_access,
      ${personSql} AS person FROM hrms_members WHERE uid=? AND enabled=1`,identity).first();
  }
  const uid=trial?member.person:identity;
@@ -154,8 +170,18 @@ async function api(req,env,url){
  const plantRows=(await db.prepare('SELECT plant AS id,name,enabled FROM plant_names ORDER BY plant').all()).results;
  const catalog=new Map(plantMaster.map(p=>[p.id,{...p,enabled:1}]));
  for(const row of plantRows) catalog.set(row.id,{...row,code:'CH'+String(row.id).padStart(2,'0')});
- const plants=[...catalog.values()];
+ const plants=[...catalog.values()].map(p=>{
+   const prefix=p.name.match(/^(\d+\/\d+)\s+/);
+   return prefix?{...p,name:p.name.slice(prefix[0].length),branchKey:prefix[1]}:p;
+ });
  const active=new Set(plants.filter(p=>p.enabled||trial).map(p=>p.id));
+ if(member){
+   const access=JSON.parse(member.register_access||'null');
+   delete member.register_access;
+   member.hr=!!access?.hr;
+   member.readPlants=!trial&&active.has(member.plant)&&(member.role==='HOD'||(member.hr&&member.role==='Employee'))
+     ?(access?.plants||[]).filter(id=>active.has(id)):[];
+ }
  function activePlant(value) {
    const id=plantId(value);
    if(!active.has(id))fail(409,'Choose an active plant.');
@@ -199,7 +225,7 @@ async function api(req,env,url){
      const recent=(await run('SELECT records,logins,imported_at FROM staff_imports WHERE plant=? ORDER BY imported_at DESC LIMIT 3',plant).all()).results;
      return json({recent,progress:importProgress.get(plant)||null});
    }
-   if(path==='/api/manage/members'&&get)return json((await db.prepare('SELECT email,name,employee_code,plant,department,role,enabled,coordinator,shop_floor,approvers,designation,joining_date,enroll_no,grade,hr_active,hr_manager,reports,password_hash IS NOT NULL AS has_password FROM hrms_members ORDER BY plant,name').all()).results);
+   if(path==='/api/manage/members'&&get)return json((await db.prepare('SELECT email,name,employee_code,plant,department,role,enabled,coordinator,shop_floor,approvers,designation,joining_date,enroll_no,grade,hr_active,hr_manager,reports,register_access,password_hash IS NOT NULL AS has_password FROM hrms_members ORDER BY plant,name').all()).results);
    if(path==='/api/manage/passes'&&get){
      const rows=await db.prepare('SELECT * FROM routed_passes ORDER BY updated DESC,id DESC').all();
      const heads=await headsByEmail();
@@ -214,7 +240,7 @@ async function api(req,env,url){
      const route=await validateRoute(body.approvers ?? (body.hod?[body.hod]:[]));
      await run(`INSERT INTO departments(plant,name,hod_email,approvers) VALUES(?,?,?,?)
        ON CONFLICT(plant,name) DO UPDATE SET hod_email=excluded.hod_email,approvers=excluded.approvers`,
-       plant,name,route[0]||null,JSON.stringify(route)).run();
+       plant,name,route[0]||null,encodeApprovalRule(route,body.approvalMode)).run();
      return json({ok:true});
    }
    if(path==='/api/manage/plant'&&!get){
@@ -223,14 +249,15 @@ async function api(req,env,url){
        const result=await run(`INSERT INTO plant_names(plant,name)
          SELECT MAX(COALESCE(MAX(plant),0),?)+1,? FROM plant_names
          HAVING COUNT(CASE WHEN name=? COLLATE NOCASE THEN 1 END)=0 RETURNING plant`,
-         plantMaster.length,name,name).first();
+         plantMaster.at(-1).id,name,name).first();
        if(!result)fail(409,'This plant already exists. Re-enable it if required.');
        return json(result);
      }
      const plant=plantId(body.plant);
      if(!catalog.has(plant))fail(400,'Unknown plant.');
      if(plants.some(p=>p.id!==plant&&p.name.toLowerCase()===name.toLowerCase()))fail(409,'This plant name is already in use.');
-     await run('INSERT INTO plant_names(plant,name) VALUES(?,?) ON CONFLICT(plant) DO UPDATE SET name=excluded.name',plant,name).run();
+     const branchKey=plants.find(p=>p.id===plant).branchKey;
+     await run('INSERT INTO plant_names(plant,name) VALUES(?,?) ON CONFLICT(plant) DO UPDATE SET name=excluded.name',plant,branchKey?branchKey+' '+name:name).run();
      return json({ok:true});
    }
    if(path==='/api/manage/plant-status'&&!get){
@@ -241,7 +268,8 @@ async function api(req,env,url){
      return json({ok:true});
    }
    if(path==='/api/manage/member'&&!get){
-     const { role } = body;
+     const hr=body.role==='HR';
+     const role=hr?'Employee':body.role;
      if (!roleNames.includes(role)) fail(400,'Choose an operational role.');
      const rosterOnly = body.rosterOnly === true;
      if (rosterOnly && (role !== 'Employee' || body.coordinator)) fail(400,'A shop-floor worker requires an employee record.');
@@ -249,7 +277,12 @@ async function api(req,env,url){
      const editing=Boolean(body.currentEmail);
      if(!rosterOnly&&!editing&&!/^[A-Z0-9_-]+$/.test(code))fail(400,'Use letters, digits, underscores or hyphens in the employee ID.');
      const account=editing?assignmentKey(body.currentEmail):rosterOnly?'worker:'+crypto.randomUUID():code.toLowerCase()+'@chandansteel.net';
-     const existing=await run('SELECT employee_code,designation,joining_date,enroll_no,grade,hr_active,password_hash IS NOT NULL AS has_password FROM hrms_members WHERE email=?',account).first();
+     const existing=await run('SELECT employee_code,designation,joining_date,enroll_no,grade,hr_active,reports,register_access,password_hash IS NOT NULL AS has_password FROM hrms_members WHERE email=?',account).first();
+     const canRead=!rosterOnly&&(hr||role==='HOD'||(role==='Employee'&&existing?.reports));
+     const requested=body.readPlants??(canRead?JSON.parse(existing?.register_access||'null')?.plants||[]:[]);
+     if(!Array.isArray(requested)||(!canRead&&requested.length)||hr&&rosterOnly)fail(400,'Select an HR or HOD login for register access.');
+     const ids=[...new Set(requested.map(activePlant))];
+     const registerAccess=hr||ids.length?JSON.stringify({hr,plants:ids}):null;
      if(existing?.hr_active===0)fail(409,'HRMS marks this employee inactive. Sync an active status before reactivating.');
      if(editing && existing?.hr_active!=null&&existing.employee_code.toUpperCase()!==code)fail(409,'HRMS employee codes cannot be changed.');
      if(editing && rosterOnly!==workerKey.test(account))fail(400,'Cannot change the login type.');
@@ -271,19 +304,19 @@ async function api(req,env,url){
      }
      const approvalList=role!=='Gate'?await validateRoute(body.approvers||[]):[];
      if(approvalList.includes(account))fail(400,'An employee cannot approve their own request.');
-     const override=approvalList.length?JSON.stringify(approvalList):null;
+     const override=approvalList.length?encodeApprovalRule(approvalList,body.approvalMode):null;
      if (rosterOnly && !workerKey.test(account)) fail(400,'Invalid worker record.');
      const coordinator = role === 'Employee' && body.coordinator === true ? 1 : 0;
      const shopFloor = role === 'Employee' && (rosterOnly || body.shopFloor === true) ? 1 : 0;
-     const changed=await run(`INSERT INTO members(email,name,employee_code,plant,department,role,enabled,coordinator,person_id,shop_floor,approvers,password_hash,designation,joining_date,enroll_no,grade)
-       VALUES(?,?,?,?,?,?,1,?,?,?,?,?,?,?,?,?)
+     const changed=await run(`INSERT INTO members(email,name,employee_code,plant,department,role,enabled,coordinator,person_id,shop_floor,approvers,password_hash,designation,joining_date,enroll_no,grade,register_access)
+       VALUES(?,?,?,?,?,?,1,?,?,?,?,?,?,?,?,?,?)
        ON CONFLICT(email) DO UPDATE SET name=excluded.name,employee_code=excluded.employee_code,
        plant=excluded.plant,department=excluded.department,role=excluded.role,enabled=1,coordinator=excluded.coordinator,shop_floor=excluded.shop_floor,approvers=excluded.approvers,
-       designation=excluded.designation,joining_date=excluded.joining_date,enroll_no=excluded.enroll_no,grade=excluded.grade,
+       designation=excluded.designation,joining_date=excluded.joining_date,enroll_no=excluded.enroll_no,grade=excluded.grade,register_access=excluded.register_access,
        password_hash=COALESCE(excluded.password_hash,members.password_hash) WHERE ?=1
        AND NOT EXISTS (SELECT 1 FROM hrms_links WHERE email=excluded.email AND active=0)`,
        account,field(body.name),code,activePlant(body.plant),
-       field(body.department,80).replace(/\s+/g,' '),role,coordinator,'person:'+crypto.randomUUID(),shopFloor,override,passwordHash,profile.designation,profile.joining_date,profile.enroll_no,profile.grade,Number(editing)).run();
+       field(body.department,80).replace(/\s+/g,' '),role,coordinator,'person:'+crypto.randomUUID(),shopFloor,override,passwordHash,profile.designation,profile.joining_date,profile.enroll_no,profile.grade,registerAccess,Number(editing)).run();
      if(!changed.meta.changes)fail(409,'The assignment changed. Refresh before saving.');
      if(passwordHash)env.localAuth.forgetSessions(account);
      return json({ok:true});
@@ -317,8 +350,21 @@ async function api(req,env,url){
  if(path==='/api/passes'&&get){
    const heads=await headsByEmail();
    const source=trial?'trial_passes':'routed_passes';
-   const rows=await run('SELECT * FROM '+source+' WHERE '+where+' ORDER BY updated DESC,id DESC',...args).all();
-   return json(rows.results.map(row=>displayPass(row,member,uid,heads,active)));
+   // Extra visibility belongs only to the register. Action handlers keep the original scope.
+   const extra=member.readPlants;
+   const query=extra.length?'SELECT *,CASE WHEN '+where+' THEN 0 ELSE 1 END AS extra_read FROM '+source+
+     ' WHERE ('+where+') OR plant IN ('+extra.map(()=>'?').join(',')+')':'SELECT * FROM '+source+' WHERE '+where;
+   const rows=await run(query+' ORDER BY updated DESC,id DESC',...(extra.length?[...args,...args,...extra]:args)).all();
+   return json(rows.results.map(({extra_read,...row})=>{
+     const view=displayPass(row,member,uid,heads,active);
+     if(extra_read){
+       view.readOnly=true;
+       view.canDecide=false;
+       delete view.reason;
+       view.history=view.history.map(({note,email,...event})=>event);
+     }
+     return view;
+   }));
  }
  const audit=(label,note)=>({label,actor:member.name,role:member.role,email,time:now,...(note?{note}:{})});
  if(path==='/api/passes'&&!get){
@@ -383,11 +429,11 @@ async function api(req,env,url){
      if(!pass || pass.uid===member.person || pass.requested_by===uid)fail(409,'This pass is outside your approval scope.');
      activePlant(member.plant);
      activePlant(pass.plant);
-     const {route,completed}=approvalProgress(pass,JSON.parse(pass.history));
-     if(route && route[completed]!==member.email)fail(409,'Another approver is required first.');
+      const {route,completed,any}=approvalProgress(pass,JSON.parse(pass.history));
+      if(route && !route[completed]?.includes(member.email))fail(409,'Another approver is required first.');
      if(body.action==='approve' && route && completed+1<route.length)nextStatus='Pending';
      event.decision=body.action;
-     if(route && body.action==='approve')event.label='HOD approval '+(completed+1)+' of '+route.length;
+      if(route && body.action==='approve')event.label=any?'Approved by one of the assigned HODs':'HOD approval '+(completed+1)+' of '+route.length;
      constraint='history=? AND EXISTS (SELECT 1 FROM routed_passes r WHERE r.id=passes.id AND r.route IS ?)';
      scopeArgs=[pass.history,pass.route];
    }

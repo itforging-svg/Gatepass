@@ -4,7 +4,8 @@ const sheetNS='http://schemas.openxmlformats.org/spreadsheetml/2006/main';
 const relNS='http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 const packageNS='http://schemas.openxmlformats.org/package/2006/relationships';
 
-function downloadEmployeeWorkbook(plant){
+function downloadEmployeeWorkbook(plant){downloadWorkbook(plant,null)}
+function downloadWorkbook(plant,register){
  const entries={};
  const add=(path,xml)=>entries[path]=fflate.strToU8('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'+xml);
  add('[Content_Types].xml',`<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
@@ -15,7 +16,7 @@ function downloadEmployeeWorkbook(plant){
    <Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
  </Types>`);
  add('_rels/.rels',`<Relationships xmlns="${packageNS}"><Relationship Id="rId1" Type="${relNS}/officeDocument" Target="xl/workbook.xml"/></Relationships>`);
- add('xl/workbook.xml',`<workbook xmlns="${sheetNS}" xmlns:r="${relNS}"><sheets><sheet name="Employees" sheetId="1" r:id="rId1"/></sheets></workbook>`);
+ add('xl/workbook.xml',`<workbook xmlns="${sheetNS}" xmlns:r="${relNS}"><sheets><sheet name="${register?'Pass register':'Employees'}" sheetId="1" r:id="rId1"/></sheets></workbook>`);
  add('xl/_rels/workbook.xml.rels',`<Relationships xmlns="${packageNS}">
    <Relationship Id="rId1" Type="${relNS}/worksheet" Target="worksheets/sheet1.xml"/>
    <Relationship Id="rId2" Type="${relNS}/styles" Target="styles.xml"/>
@@ -34,6 +35,16 @@ function downloadEmployeeWorkbook(plant){
    </cellXfs>
    <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
  </styleSheet>`);
+ if(register){
+   const widths=[18,16,40,32,22,32,18,28,17,25,25,25];
+   const cells=register.map((row,i)=>'<row r="'+(i+1)+'"'+(i?'':' ht="27" customHeight="1"')+'>'+
+     row.map((value,j)=>'<c r="'+String.fromCharCode(65+j)+(i+1)+'" s="'+(i?2:1)+'" t="inlineStr"><is><t xml:space="preserve">'+
+       esc(String(value??'').replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g,''))+'</t></is></c>').join('')+'</row>').join('');
+   add('xl/worksheets/sheet1.xml',`<worksheet xmlns="${sheetNS}">
+     <sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>
+     <cols>${widths.map((w,i)=>'<col min="'+(i+1)+'" max="'+(i+1)+'" width="'+w+'" customWidth="1"/>').join('')}</cols>
+     <sheetData>${cells}</sheetData><autoFilter ref="A1:L${register.length}"/></worksheet>`);
+ }else{
  const columns=[22,32,Math.max(26,plant.name.length+6),26,28,20,18,22];
  const inline=(ref,text,style)=>'<c r="'+ref+'" s="'+style+'" t="inlineStr"><is><t>'+esc(text)+'</t></is></c>';
  add('xl/worksheets/sheet1.xml',`<worksheet xmlns="${sheetNS}">
@@ -47,8 +58,9 @@ function downloadEmployeeWorkbook(plant){
    <autoFilter ref="A1:H501"/>
    <dataValidations count="1"><dataValidation type="list" allowBlank="0" showErrorMessage="1" errorTitle="Choose a role" error="Use the role dropdown." sqref="H2:H501"><formula1>"Employee,Coordinator,HOD,Gate,Worker"</formula1></dataValidation></dataValidations>
  </worksheet>`);
+ }
  const url=URL.createObjectURL(new Blob([fflate.zipSync(entries)],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}));
- const a=document.createElement('a');a.href=url;a.download=plant.code+'-employees.xlsx';a.click();
+ const a=document.createElement('a');a.href=url;a.download=register?'gate-pass-register-'+today()+'.xlsx':plant.code+'-employees.xlsx';a.click();
  setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
 

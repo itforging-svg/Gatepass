@@ -17,16 +17,22 @@ function make(t){
  const service=createHrms(db,{
    hashPassword:async()=>'placeholder',forgetSessions:e=>data.revoked.push(e),
    connector:async({action,connection})=>{
+     (data.flags??=[]).push(connection.trustServerCertificate);
      if(data.offline)throw Error('offline');
      if(action==='test')return {views:[{id:41,schema:'dbo',name:'Roster'}],account:'test',sealed:'private-value'};
+     if(connection.view.id===-1){
+       if(action==='columns')return {branches:data.rows.map(r=>({name:r.branch,count:1}))};
+       assert.equal(connection.mapping.code,'EmployeeCode');
+       return {rows:data.rows};
+     }
      if(action==='columns')return {columns:Object.values(mapping)};
      assert.deepEqual(connection.mapping,mapping);
      return {rows:data.rows};
    }
  });
  const run=(action,body={})=>service.request({action,...body},'test');
- const preview=async()=>{
-   const {token}=await run('test',{server:'sql.example.test',port:1433,auth:'sql',database:'hr',username:'reader',password:'example'});
+ const preview=async(trustServerCertificate)=>{
+   const {token}=await run('test',{server:'sql.example.test',port:1433,auth:'sql',database:'hr',username:'reader',password:'example',trustServerCertificate});
    await run('columns',{id:41,token});
    return run('preview',{token,mapping,active:'Active,1',inactive:'Inactive,0',branches:[{name:'Forge',plant:11}]});
  };
@@ -34,6 +40,53 @@ function make(t){
  const row=()=>db.prepare("SELECT * FROM hrms_members WHERE employee_code='EMP1'").get();
  return {db,service,data,preview,confirm,run,row};
 }
+
+test('both Forging branches share CH11 in preview and repeat sync',async t=>{
+ const {run,data,db}=make(t);
+ db.exec("UPDATE plant_names SET name='3/14 FORGING' WHERE plant=11");
+ data.rows=[{...employee,branch:'3/14 FORGING'},{...head,branch:'4/28 Forging',status:'Active'}];
+ const {token}=await run('test',{server:'sql.example.test',port:1433,auth:'windows',database:'hr'});
+ const {branches}=await run('columns',{token,id:-1});
+ assert.deepEqual(branches,[{name:'3/14 FORGING',count:2}]);
+ const plan=await run('preview',{token,branches:[]});
+ assert.equal(plan.errorCount,0);
+ await run('confirm',{token:plan.token});
+ assert.equal(db.prepare('SELECT count(*) n FROM members WHERE plant=11').get().n,2);
+ assert.equal((await run('sync')).summary.unchanged,2);
+});
+
+test('all active plants keep company identities and flag incomplete profiles',async t=>{
+ const {run,data,row,db}=make(t);
+ data.rows=[{...employee,branch:'3/14 FORGING',department:''},{...head,branch:'3/22 MUMBAI OFFICE',status:'Active'}];
+ const {token,views}=await run('test',{server:'sql.example.test',port:1433,auth:'windows',database:'hr'});
+ assert.equal(views[0].id,-1);
+ const {branches}=await run('columns',{token,id:-1});
+ assert.equal(branches.length,2);
+ const pairs=branches.map(({name},i)=>({name,plant:11+i}));
+ const partial=await run('preview',{token,branches:pairs.slice(0,1)});
+ assert.ok(partial.errorCount);
+ const plan=await run('preview',{token,branches:pairs});
+ assert.equal(plan.errorCount,0);
+ assert.equal(plan.summary.added,2);
+ assert.ok(plan.warnings.some(w=>w.message.includes('No eligible direct manager')));
+ assert.equal(row(),undefined);
+ await run('confirm',{token:plan.token});
+ assert.equal(row().department,'Unassigned');
+ assert.equal(row().plant,11);
+ assert.equal(db.prepare("SELECT plant FROM hrms_members WHERE employee_code='H1'").get().plant,12);
+});
+
+test('certificate trust requires explicit opt-in and follows the saved connection',async t=>{
+ const {preview,run,data}=make(t);
+ for(const flag of [undefined,'true',true,false]){
+   data.flags=[];
+   const {token}=await preview(flag);
+   await run('confirm',{token});
+   await run('sync');
+   assert.deepEqual(data.flags,Array(4).fill(flag===true));
+   assert.equal((await run('status')).settings.trustServerCertificate,flag===true);
+ }
+});
 
 test('approval priority and transfer keep permissions, identity, password and history',async t=>{
  const {db,data,preview,run,row}=make(t);

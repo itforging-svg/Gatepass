@@ -38,6 +38,7 @@ async function renderHrms(){
    });
    panel.innerHTML=box('Employee directory',
     '<div class="hr-line"><div><strong>'+esc(saved.server+' · '+saved.database)+'</strong><p>'+esc(saved.view.schema+'.'+saved.view.name)+' · '+(saved.auth==='sql'?'SQL Server':'Windows')+' authentication</p></div>'+badge(state.busy?'Running':state.auto?'Scheduled':'Manual')+'</div>'+
+    (saved.trustServerCertificate?'<p class="hint warn">Trust server certificate is on. Server identity verification is disabled for all syncs on this connection.</p>':'')+
     '<div class="two"><div>Last successful sync<p>'+savedDate(state.last)+'</p></div><div>Next sync<p>'+(state.next?savedDate(state.next):'Automatic sync off')+'</p></div></div>'+
     '<details><summary>Saved column mapping</summary>'+table(['Gatepass','SQL Server'],hrColumns.map(([k,label])=>'<tr><td>'+esc(label)+'</td><td>'+esc(saved.mapping[k]||'—')+'</td></tr>'),'')+'</details>'+
     '<div class="hr-line">'+btn('edit','Edit connection & mapping')+btn('sync','Sync now','primary')+'</div>')+
@@ -59,7 +60,10 @@ async function renderHrms(){
      '<label>Authentication<select name="auth">'+opts([['windows','Windows authentication'],['sql','SQL Server authentication']],c.auth)+'</select></label></div>'+
      '<div class="two" id="hr-sql">'+inputField('username','Read-only login',c.username,'autocomplete="off"')+
      inputField('password','SQL password','','type="password" maxlength="128" autocomplete="new-password" placeholder="'+(c.auth==='sql'?'Leave blank to reuse saved password':'Enter password')+'"')+'</div>'+
-     '<p id="hr-help" class="hint"></p><div class="hr-line">'+(saved?btn('back','Cancel'):'<small>Requires a trusted SQL Server certificate.</small>')+btn('test','Test connection','primary')+'</div></form>'+
+     '<p id="hr-help" class="hint"></p>'+
+     '<div><label class="checkline"><input type="checkbox" name="trustServerCertificate" aria-describedby="hr-trust-note" '+(c.trustServerCertificate===true?'checked':'')+'>Trust server certificate</label>'+
+     '<p id="hr-trust-note" class="small-note">For temporary testing only. This skips server identity checks and could allow an impersonating server to receive your login.</p></div>'+
+     '<div class="hr-line">'+(saved?btn('back','Cancel'):'<small>Connection encryption is always on.</small>')+btn('test','Test connection','primary')+'</div></form>'+
      '<div id="hr-view"></div>')+
      '<div id="hr-map"></div><div id="hr-preview"></div>';
    const form=$('hr-connect');
@@ -68,16 +72,39 @@ async function renderHrms(){
      $('hr-sql').hidden=win;
      form.elements.username.required=!win;
      form.elements.password.required=!win&&c.auth!=='sql';
-     $('hr-help').textContent=win?'Grant the Windows account running Gatepass SELECT access to the dedicated HRMS view.':'Use a login with SELECT access to the dedicated view only. The Windows account running Gatepass protects the saved password.';
+     $('hr-help').textContent=win?'The Windows account running Gatepass needs SELECT access to the chosen view or HRMS tables.':'Use a read-only login for the selected view or HRMS tables. The Windows account running Gatepass protects the saved password.';
    };
    toggle();
-   form.oninput=()=>{toggle();$('hr-view').replaceChildren();$('hr-map').replaceChildren();$('hr-preview').replaceChildren();screen('')};
+   form.oninput=e=>{
+     if(['server','port','database'].includes(e.target.name))form.elements.trustServerCertificate.checked=false;
+     toggle();$('hr-view').replaceChildren();$('hr-map').replaceChildren();$('hr-preview').replaceChildren();screen('');
+   };
    form.onsubmit=e=>{e.preventDefault();execute('test')};
  }
  function branchRow(pair={}){
    return '<div class="hr-pair"><input aria-label="HRMS branch" placeholder="HRMS branch" required value="'+esc(pair.name)+'"><select aria-label="Gatepass plant" required><option value="">Select plant</option>'+plants(pair.plant,true)+'</select>'+btn('remove','Remove','rowlink')+'</div>';
  }
- function mapForm(columns){
+ function mapForm(columns,branches){
+   if(branches){
+     const total=branches.reduce((sum,b)=>sum+b.count,0);
+     const pairs=branches.map(b=>{
+       const normalize=value=>value.trim().replace(/\s+/g,' ').toUpperCase();
+       const name=normalize(b.name);
+       const match=session.plants.find(p=>p.branchKey===name.split(' ')[0]||normalize(p.name)===name);
+       if(match)return '<div class="hr-line"><strong>'+esc(match.name)+'</strong><span>'+b.count+' employees · '+esc(match.code)+(match.enabled?'':' (disabled, skipped)')+'</span></div>';
+       const plant=saved?.branches?.find(p=>p.name===name)?.plant;
+       return '<div class="hr-pair"><label>'+esc(b.name)+' · '+b.count+'<input type="hidden" value="'+esc(b.name)+'"></label>'+
+         '<select aria-label="Plant for '+esc(b.name)+'" required><option value="">Select plant</option>'+plants(plant,true)+'</select></div>';
+     }).join('');
+     $('hr-map').innerHTML=box('All plants · '+total+' active employees',
+       '<p>Matching plant names are linked automatically. Select a plant for any unmatched branch.</p>'+
+       '<form id="hr-fields" class="formgrid">'+pairs+
+       note('Preview only. Anyone absent from this active list keeps their existing access. Review departures separately.')+
+       (total?btn('preview','Preview sync','primary'):'No active employees found.')+'</form>');
+     $('hr-fields').oninput=()=>{$('hr-preview').replaceChildren();previewToken=null};
+     $('hr-map').scrollIntoView({block:'start'});
+     return;
+   }
    const normalize=s=>s.replace(/[^a-z0-9]/gi,'').toLowerCase();
    const prev=saved||{};
    const fields=hrColumns.map(([k,label,names],i)=>{
@@ -124,16 +151,17 @@ async function renderHrms(){
    const toggle=disabled=>root.querySelectorAll('button,input,select').forEach(el=>el.disabled=disabled);
    let timer;
    try{
-     screen(({test:'Connecting to SQL Server…',columns:'Reading view columns…',preview:'Validating HRMS records…',sync:'Sync in progress…',confirm:'Applying changes…'})[action]||'Loading settings…');
+     screen(({test:'Connecting to SQL Server…',columns:'Loading employee source…',preview:'Validating HRMS records…',sync:'Sync in progress…',confirm:'Applying changes…'})[action]||'Loading settings…');
      if(action==='test'){
        const input=values('hr-connect');
+       input.trustServerCertificate=$('hr-connect').elements.trustServerCertificate.checked;
        $('hr-connect').elements.password.value='';
        $('hr-map').replaceChildren();$('hr-view').replaceChildren();$('hr-preview').replaceChildren();
        toggle(true);
        const data=await call('test',input);
        if(!root.isConnected)return;
        views=data.views;token=data.token;
-       $('hr-view').innerHTML='<p class="hr-ok">Connected as '+esc(data.account)+'</p><div class="hr-line"><label>Employee view<select id="hr-source">'+
+       $('hr-view').innerHTML='<p class="hr-ok">Connected as '+esc(data.account)+'</p><div class="hr-line"><label>Employee source<select id="hr-source">'+
         opts(views.map(v=>[v.id,v.schema+'.'+v.name]),saved?.view.id)+'</select></label>'+btn('columns','Load columns')+'</div>';
        $('hr-source').onchange=()=>{$('hr-map').replaceChildren();$('hr-preview').replaceChildren()};
        screen('');$('hr-view').scrollIntoView({block:'nearest'});return;
@@ -141,7 +169,7 @@ async function renderHrms(){
      if(action==='columns'){
        toggle(true);
        const data=await call('columns',{token,id:$('hr-source').value});
-       if(root.isConnected){$('hr-preview').replaceChildren();mapForm(data.columns);screen('')}
+       if(root.isConnected){$('hr-preview').replaceChildren();mapForm(data.columns,data.branches);screen('')}
        return;
      }
      if(action==='preview'){

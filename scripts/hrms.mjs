@@ -50,9 +50,13 @@ function target(body){
   if(!database||database.length>128||!['sql','windows'].includes(auth))fail('Choose a database and authentication method.');
   const username=auth==='sql'?clean(body.username):'';
   if(auth==='sql'&&(!username||username.length>128))fail('Enter the read-only SQL login.');
-  return {server,port,database,auth,username};
+  return {server,port,database,auth,username,trustServerCertificate:body.trustServerCertificate===true};
 }
+const directFields={code:'EmployeeCode',name:'EmployeeFullName',branch:'BranchName',department:'Department',
+  manager:'ReportingManagerCode',status:'EmploymentStatus',designation:'Designation',joining_date:'JoiningDate',
+  enroll_no:'EnrollNo',grade:'Grade',leaving:'LeavingDate'};
 function mapped(draft,body){
+  if(draft.connection.view?.id===-1)body={branches:body.branches,mapping:directFields,active:'Active',inactive:'Inactive'};
   const mapping={};
   for(const field of [...required,...optional]){
     const col=body.mapping?.[field];
@@ -73,11 +77,26 @@ function mapped(draft,body){
 }
 
 // Source rows are never used as SQL identifiers. Match employees once by normalized code.
+// The two HRMS companies retain separate branch IDs but share Gatepass CH11.
+function directBranch(name){
+  return /^(3\/14|4\/28)\s/.test(clean(name))?'3/14 FORGING':name;
+}
+function groupedBranches(branches){
+  const totals=new Map();
+  for(const branch of branches){
+    const name=directBranch(branch.name);
+    totals.set(name,(totals.get(name)||0)+branch.count);
+  }
+  return [...totals].map(([name,count])=>({name,count}));
+}
 export function planRoster(rows,config,state){
-  if(!Array.isArray(rows)||!rows.length)fail('The HRMS view is empty. The roster has not changed.');
+  if(!Array.isArray(rows)||!rows.length)fail('The HRMS employee source is empty. The roster has not changed.');
   const result=[],problems=[],warnings=[],byId=new Map(),emails=new Set(),seen=new Set(),plants=new Map();
   const summary={added:0,updated:0,disabled:0,unchanged:0,missing:0};
+  const branchKeys=new Map();
   for(const p of state.plants){
+    const id=p.name.match(/^(\d+\/\d+)\s+/)?.[1];
+    if(id&&config.view?.id===-1)branchKeys.set(id,p);
     const code='CH'+String(p.plant).padStart(2,'0');
     for(const label of [p.name,code,code+' · '+p.name])plants.set(key(label),p);
   }
@@ -106,7 +125,8 @@ export function planRoster(rows,config,state){
     if(leave===null){issue('Invalid leaving date');continue}
     const active=Number(config.active.includes(status)&&(!leave||leave>day()));
     if(!active&&!old)continue;
-    const plant=plants.get(key(r.branch));
+    const branch=key(config.view?.id===-1?directBranch(r.branch):r.branch);
+    const plant=plants.get(branch)||branchKeys.get(branch.split(' ')[0]);
     if(active&&!plant){issue('Map branch '+clean(r.branch).slice(0,100)+' to a plant');continue}
     if(active&&!plant.enabled){
       warnings.push({code,message:'Plant disabled. Profile changes skipped.'});
@@ -115,7 +135,14 @@ export function planRoster(rows,config,state){
     const email=old?.email||code.toLowerCase()+'@chandansteel.net';
     if(!old&&emails.has(email)){issue('Email already belongs to another login');continue}
     const name=active?clean(r.name):old.name;
-    const department=active?clean(r.department).replace(/\s+/g,' '):old.department;
+    let department=active?clean(r.department).replace(/\s+/g,' '):old.department;
+    if(active&&config.view?.id===-1){
+      if(!department){
+        department=old?.department||'Unassigned';
+        warnings.push({code,message:'No HRMS department. Using '+department+'. Review approval routing.'});
+      }
+      if(!key(r.manager))warnings.push({code,message:'No eligible direct manager. Check approval routing.'});
+    }
     if(!name||name.length>120||!department||department.length>80){issue('Invalid name or department');continue}
     const profile={name,department,plant:active?plant.plant:old.plant,enabled:active?(old?.enabled??1):0};
     for(const field of ['designation','joining_date','enroll_no','grade']){
@@ -148,26 +175,26 @@ export function planRoster(rows,config,state){
 }
 export function createHrms(sql,{hashPassword,defaultPassword,forgetSessions,connector=sqlServer}){
   const getConfig=()=>sql.prepare('SELECT * FROM hrms_config WHERE id=1').get();
-  const roster=()=>({
-    plants:sql.prepare('SELECT * FROM plant_names ORDER BY plant').all(),
-    members:sql.prepare(`SELECT email,employee_code,name,department,plant,role,enabled,designation,
+  const roster=async(db=sql)=>({
+    plants:await db.prepare('SELECT * FROM plant_names ORDER BY plant').all(),
+    members:await db.prepare(`SELECT email,employee_code,name,department,plant,role,enabled,designation,
         joining_date,enroll_no,grade,hr_active,hr_manager FROM hrms_members ORDER BY email`).all()
   });
   let draft,preview,busy=null;
-  function log(source,actor,status,summary,details){
-    sql.prepare('INSERT INTO hrms_runs(started,source,actor,status,summary,details) VALUES(?,?,?,?,?,?)')
+  function log(source,actor,status,summary,details,db=sql){
+    return db.prepare('INSERT INTO hrms_runs(started,source,actor,status,summary,details) VALUES(?,?,?,?,?,?)')
       .run(Date.now(),source,actor,status,JSON.stringify(summary),JSON.stringify(details.slice(0,500)));
   }
-  function status(){
-    const saved=getConfig();
-    const runs=sql.prepare('SELECT * FROM hrms_runs ORDER BY id DESC LIMIT 10').all()
+  async function status(){
+    const saved=await getConfig();
+    const runs=(await sql.prepare('SELECT * FROM hrms_runs ORDER BY id DESC LIMIT 10').all())
       .map(r=>({...r,summary:JSON.parse(r.summary),details:JSON.parse(r.details)}));
     return {configured:!!saved,settings:saved?JSON.parse(saved.settings):null,auto:Boolean(saved?.auto),
       minutes:saved?.minutes||15,last:saved?.last_success,next:saved?.next_at,runs,busy};
   }
   async function prepare(connection,sealed){
     const {rows}=await connector({action:'read',connection,sealed});
-    const state=roster();
+    const state=await roster();
     return {...planRoster(rows,connection,state),connection,sealed,stamp:signature(state),token:randomUUID(),expires:Date.now()+600000};
   }
   async function apply(plan,source,actor){
@@ -183,14 +210,17 @@ export function createHrms(sql,{hashPassword,defaultPassword,forgetSessions,conn
       }));
     }
     const now=Date.now();
-    const insert=sql.prepare(`INSERT INTO members(email,employee_code,name,department,plant,designation,joining_date,enroll_no,grade,
+    const save=async db=>{
+      if(signature(await roster(db))!==plan.stamp)fail('Roster changed. Preview again.',409);
+      if(db.syncMembers){
+        await db.syncMembers(result.map(r=>({...r.profile,email:r.email,code:r.code,action:r.action,
+          boss:r.boss,active:r.active,person:'person:'+randomUUID(),hash:hashes.get(r.email)})),now);
+      }else{
+    const insert=db.prepare(`INSERT INTO members(email,employee_code,name,department,plant,designation,joining_date,enroll_no,grade,
        enabled,person_id,role,password_hash) VALUES(?,?,?,?,?,?,?,?,?,1,?,'Employee',?)`);
-    const update=sql.prepare(`UPDATE members SET name=?,department=?,plant=?,designation=?,joining_date=?,enroll_no=?,grade=?,enabled=? WHERE email=?`);
-    const link=sql.prepare(`INSERT INTO hrms_links(email,manager_email,active,last_seen) VALUES(?,?,?,?)
+    const update=db.prepare(`UPDATE members SET name=?,department=?,plant=?,designation=?,joining_date=?,enroll_no=?,grade=?,enabled=? WHERE email=?`);
+    const link=db.prepare(`INSERT INTO hrms_links(email,manager_email,active,last_seen) VALUES(?,?,?,?)
        ON CONFLICT(email) DO UPDATE SET manager_email=excluded.manager_email,active=excluded.active,last_seen=excluded.last_seen`);
-    sql.exec('BEGIN IMMEDIATE');
-    try{
-      if(signature(roster())!==plan.stamp)fail('Roster changed. Preview again.',409);
       for(const r of result){
         const p=r.profile;
         const fields=[p.name,p.department,p.plant,p.designation,p.joining_date,p.enroll_no,p.grade];
@@ -198,12 +228,17 @@ export function createHrms(sql,{hashPassword,defaultPassword,forgetSessions,conn
         else if(r.action!=='unchanged')update.run(...fields,p.enabled,r.email);
         link.run(r.email,r.boss,r.active,now);
       }
-      sql.prepare(`INSERT INTO hrms_config(id,settings,protected_password,last_success) VALUES(1,?,?,?)
+      }
+      await db.prepare(`INSERT INTO hrms_config(id,settings,protected_password,last_success) VALUES(1,?,?,?)
         ON CONFLICT(id) DO UPDATE SET settings=excluded.settings,protected_password=excluded.protected_password,last_success=excluded.last_success,
         next_at=CASE WHEN auto=1 THEN excluded.last_success+minutes*60000 END`).run(JSON.stringify(connection),sealed||null,now);
-      log(source,actor,'Success',summary,plan.warnings);
-      sql.exec('COMMIT');
-    }catch(e){sql.exec('ROLLBACK');throw e}
+      await log(source,actor,'Success',summary,plan.warnings,db);
+    };
+    if(sql.transaction)await sql.transaction(save);
+    else{
+      sql.exec('BEGIN IMMEDIATE');
+      try{await save(sql);sql.exec('COMMIT')}catch(e){sql.exec('ROLLBACK');throw e}
+    }
     for(const r of result)if(r.action==='disabled')forgetSessions(r.email);
     preview=null;
   }
@@ -214,39 +249,39 @@ export function createHrms(sql,{hashPassword,defaultPassword,forgetSessions,conn
       const plan=await task();
       if(!plan.result.length&&!plan.problems.length)fail('No existing or active employees were matched. Check the branch and employment status mapping.');
       if(plan.problems.length){
-        log(source,actor,'Blocked',{},plan.problems);
+        await log(source,actor,'Blocked',{},plan.problems);
         return {blocked:true};
       }
       await apply(plan,source,actor);
       return {summary:plan.summary};
     }catch(error){
       const message=error.status?error.message:'Sync failed. No roster changes saved.';
-      log(source,actor,'Failed',{},[{code:'Sync',message}]);
+      await log(source,actor,'Failed',{},[{code:'Sync',message}]);
       fail(message,error.status||500);
     }finally{
       busy=null;
-      sql.prepare('UPDATE hrms_config SET next_at=?+minutes*60000 WHERE auto=1').run(Date.now());
+      await sql.prepare('UPDATE hrms_config SET next_at=?+minutes*60000 WHERE auto=1').run(Date.now());
     }
   }
-  function runSaved(source,actor){
-    const saved=getConfig();
+  async function runSaved(source,actor){
+    const saved=await getConfig();
     if(!saved)fail('Set up and confirm the first sync.');
     return synchronize(source,actor,()=>prepare(JSON.parse(saved.settings),saved.protected_password));
   }
   async function tick(){
     if(preview?.expires<Date.now())preview=null;
     if(draft?.expires<Date.now())draft=null;
-    const c=getConfig();
+    const c=await getConfig();
     if(c?.auto&&c.next_at<=Date.now()&&!busy)await runSaved('Scheduled','Scheduler');
   }
   async function request(body,actor){
     const action=body.action;
     if(action==='status')return status();
     if(busy)fail('Wait for the current sync to finish.',409);
-    const saved=getConfig();
+    const saved=await getConfig();
     if(action==='schedule'){
       if(!saved||!intervals.includes(body.minutes)||typeof body.auto!=='boolean')fail('Check the schedule.');
-      sql.prepare('UPDATE hrms_config SET auto=?,minutes=?,next_at=? WHERE id=1')
+      await sql.prepare('UPDATE hrms_config SET auto=?,minutes=?,next_at=? WHERE id=1')
         .run(Number(body.auto),body.minutes,body.auto?Date.now()+body.minutes*60000:null);
       return status();
     }
@@ -258,7 +293,7 @@ export function createHrms(sql,{hashPassword,defaultPassword,forgetSessions,conn
       const sealed=same&&!password?saved.protected_password:null;
       if(typeof password!=='string'||password.length>128||c.auth==='sql'&&!password&&!sealed)fail('Enter the SQL login password for this connection.');
       const result=await connector({action,connection:c,password,sealed});
-      if(!result.views.length)fail('Connected, but no readable user views were found. Ask the DBA for SELECT access on the employee view.');
+      result.views=[{id:-1,schema:'HRMS',name:'All active employees (all plants)'},...result.views];
       const token=randomUUID();
       draft={token,connection:c,sealed:result.sealed,views:result.views,expires:Date.now()+1800000};
       preview=null;
@@ -275,9 +310,10 @@ export function createHrms(sql,{hashPassword,defaultPassword,forgetSessions,conn
       const view=d.views.find(v=>v.id===Number(body.id));
       if(!view)fail('Choose a listed SQL view.');
       const connection={...d.connection,view};
-      const {columns}=await connector({action,connection,sealed:d.sealed});
+      const source=await connector({action,connection,sealed:d.sealed});
+      const columns=view.id===-1?Object.values(directFields):source.columns;
       d.connection=connection;d.columns=columns;preview=null;
-      return {columns};
+      return view.id===-1?{columns,branches:groupedBranches(source.branches)}:{columns};
     }
     if(action==='preview'){
       const config=mapped(d,body);

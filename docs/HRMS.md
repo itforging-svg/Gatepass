@@ -1,10 +1,21 @@
 # Gatepass HRMS integration
 
 [Open HRMS integration](http://127.0.0.1:8174/admin?section=hrms) and sign in as the administrator.
-This connector runs on the local Windows Gatepass server. It uses the existing SQLite
-database for Gatepass and the company SQL Server as a read-only employee source.
+This connector runs on the local Windows Gatepass server. The application writes to the separate
+`Gatepass` database on `VM-CSLHR.CSL.COM`. The HRMS database supplies read-only employee data.
 
-## Prepare the SQL Server view
+## All active employees across plants
+
+Test the connection, choose **HRMS.All active employees (all plants)** and load columns.
+This option runs [a fixed SELECT](../scripts/hrms-active.sql) with read access to the listed tables.
+It uses the employee master branch and department and latest effective Direct manager.
+It includes every company with Emp_Left N and no past or current leaving date.
+Match each company/branch to a plant, preview and review warnings before confirming.
+New branches need mapping. Duplicate active codes block the sync. Missing departments
+retain the existing department or use Unassigned. Review missing managers and disabled plants.
+This source omits leavers. Review missing accounts and disable departures separately.
+
+## Alternative employee view
 
 Ask the DBA for a dedicated view with one row per employee and a login with SELECT
 access to that view only. See [the example SQL](HRMS-view-template.sql). Source names
@@ -28,6 +39,12 @@ Include inactive employees in the view. A missing row alone never disables an ac
 Limit the view to 25,000 rows and keep each selected value under 1,025 characters.
 
 ## Configure and operate
+
+Keep **Trust server certificate** off for normal use. Turning it on retains encryption
+but skips server identity checks. Use it only for temporary testing. Changing this
+setting requires re-entering the SQL password. Save & sync persists the choice for
+manual and scheduled runs. To restore verification, edit the connection, clear the
+checkbox, test, preview and save again.
 
 1. Select Windows authentication to use the Windows account running the local Node process.
    For SQL authentication enter the dedicated login and password in the admin form.
@@ -62,14 +79,30 @@ Limit the view to 25,000 rows and keep each selected value under 1,025 character
   skipped, but inactive statuses still disable existing accounts.
 - Read errors, duplicate codes, unrecognised statuses, stale previews and failed writes leave the
   last committed roster intact. Review failures before retrying. No HRMS password is sent to the browser
-  by the server. Admin configuration and the audit history reside in the local SQLite database.
+  by the server. Admin configuration and the audit history reside in the Gatepass SQL Server database.
 
 ## Maintenance
 
-Run `node scripts/build.mjs`, `node --test tests/hrms.test.mjs` and `node scripts/local.mjs`
-from the project root. Use Windows PowerShell 5.1 with the local script permitted and
-the built-in .NET SQL client available. Back up SQLite before upgrades.
-The local migration is `drizzle/0009_hrms.sql`. For a rollback, stop the app, restore the
-pre-upgrade backup and previous code together. The alternative local down script
-`docs/rollback-hrms.sql` drops HRMS settings, links and logs but retains employee and pass data.
-It is for a DBA reverting to the previous code after taking a fresh backup.
+Run from the project directory using Node 24 and Windows PowerShell under the Windows
+account that saved the credentials. Run `npm ci` for a fresh checkout. The server reads
+`%LOCALAPPDATA%\GatePass\gatepass_user.dpapi` for the application SQL login.
+After a DBA rotates that password, run `./scripts/save-gatepass-password.ps1` under
+the same account and restart Gatepass. That script checks the login before saving.
+
+```powershell
+node scripts/build.mjs
+node --test tests/hrms.test.mjs
+node scripts/local.mjs
+```
+
+The current server has an untrusted certificate. The temporary exception used during
+cutover is `$env:GATEPASS_TRUST_CERTIFICATE='1'` in the startup shell before running Node,
+or `-TrustServerCertificate` on the credential script. This skips server certificate
+verification. Remove the exception once Windows trusts the SQL Server certificate.
+
+Back up the Gatepass SQL database before upgrades. The old local SQLite file only
+contains data up to cutover. The SQLite rollback scripts do not apply to SQL Server.
+`scripts/migrate-gatepass.mjs` is for one-time import into an empty database with
+the previous app stopped. By default it checks the copy and runs transaction tests
+before rolling back. Passing `--commit` copies and verifies the records permanently.
+Never rerun this import as a startup step.

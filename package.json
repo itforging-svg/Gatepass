@@ -1,0 +1,1 @@
+{"name":"gatepass-local","private":true,"type":"module","dependencies":{"mssql":"^12.8.4"}}
