@@ -13,12 +13,23 @@ const findPort=createServer().listen(0,'127.0.0.1');
 await once(findPort,'listening');
 const {port}=findPort.address();
 await new Promise(resolve=>findPort.close(resolve));
-const origin='http://127.0.0.1:'+port;
+const local='http://127.0.0.1:'+port;
+const lan=process.argv.includes('--lan-http');
+const origin=lan?'http://10.42.30.10:8080':local;
 const password=randomUUID();
 const config={superadmin:await passwordHash(password),starter:await passwordHash(password)};
-const app=createGatepass(f.sql,{origin,port,settings:()=>config,enableHrms:false});
+const app=createGatepass(f.sql,{origin,port,allowLanHttp:lan,settings:()=>config,enableHrms:false});
 const browser=await chromium.launch({channel:'chrome',headless:true});
 const page=await browser.newPage();
+// Simulate IIS locally. No browser traffic goes to the LAN server.
+if(lan)await page.route('**/*',async route=>{
+ const req=route.request(),url=new URL(req.url());
+ if(url.origin!==origin)return route.abort();
+ const headers=await req.allHeaders();
+ delete headers.host;
+ const response=await fetch(local+url.pathname+url.search,{method:req.method(),headers,body:req.postDataBuffer(),redirect:'manual'});
+ await route.fulfill({status:response.status,headers:Object.fromEntries(response.headers),body:Buffer.from(await response.arrayBuffer())});
+});
 page.setDefaultTimeout(4500);
 page.on('pageerror',err=>console.error(err));
 const click=act=>page.locator('[data-act="'+act+'"]:visible').first().click();
@@ -40,6 +51,7 @@ const submit=async id=>{
 try{
  app.listen(port,'127.0.0.1');
  await login('cslsuperadmin',password,'?section=gate-logins');
+ if(lan)assert.equal(await page.evaluate(()=>window.isSecureContext),false);
  await page.getByRole('heading',{name:'Gate logins',exact:true}).waitFor();
  await nav('Plants');
  await page.locator('#primary [data-act=page]').click();

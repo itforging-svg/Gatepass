@@ -1,5 +1,6 @@
 import {createServer} from 'node:http';
 import {readFileSync} from 'node:fs';
+import {isIPv4} from 'node:net';
 import {createIdentity} from './identity.mjs';
 import {createHrms} from './hrms.mjs';
 import {workerDb} from './gatepass-db.mjs';
@@ -9,12 +10,16 @@ export function policy(){
   if(!process.env.GATEPASS_POLICY)return {};
   return JSON.parse(readFileSync(process.env.GATEPASS_POLICY,'utf8').replace(/^\uFEFF/,''));
 }
-export function createGatepass(sql,{origin,port=8174,settings=policy,secret=process.env.GATEPASS_ENTRA_SECRET,
+export function createGatepass(sql,{origin,port=8174,settings=policy,secret=process.env.GATEPASS_ENTRA_SECRET,allowLanHttp=false,
   schedule=false,enableHrms=true,now=Date.now}={}){
   const external=new URL(origin);
   const secure=external.protocol==='https:';
-  if(!secure&&external.hostname!=='127.0.0.1')throw Error('HTTPS required.');
-  const allowed=new Set([external.host,'127.0.0.1:'+port]);
+  const lanHttp=allowLanHttp===true&&isIPv4(external.hostname)&&/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(external.hostname)
+    &&origin==='http://'+external.hostname+':8080';
+  if(!secure&&!lanHttp&&external.hostname!=='127.0.0.1')throw Error('HTTPS required.');
+  if(lanHttp)secret=undefined;
+  const allowed=new Set([external.host]);
+  if(port!==null)allowed.add('127.0.0.1:'+port); // Only proxied sites have a backend Host.
   const cookie=(secure?'__Host-':'')+'gatepass';
   const flags='; Path=/; HttpOnly'+(secure?'; Secure':'');
   const session=value=>cookie+'='+value+flags+'; SameSite=Strict'+(value?'':'; Max-Age=0');

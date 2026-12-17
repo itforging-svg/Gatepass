@@ -1,0 +1,106 @@
+GATEPASS | 10.42.30.10 | STANDALONE LAN | WINDOWS SERVER 2022 / 2025
+
+Staff and gates   https://10.42.30.10/login
+Administrator     https://10.42.30.10/admin
+The installer checks the server IP. It does not change adapter settings.
+
+Install on a fresh Windows Server workgroup machine with Desktop Experience.
+Use a fixed private IPv4 address and a trusted Private network profile.
+No Active Directory, DNS record, Microsoft sign-in or internet-facing site is needed.
+Each plant needs a route to the new server on TCP 443. The new server needs TCP 1433
+to the existing SQL database at 10.42.0.20. Keep port 8174 on loopback.
+Do not change the SQL database schema or reinstall the database.
+
+1. Extract the kit to C:\GatepassSetup, leaving the inner ZIP intact.
+Open elevated 64-bit Windows PowerShell 5.1 and run
+
+Set-Location C:\GatepassSetup
+.\Setup-LAN.ps1 -Mode Prepare
+
+Reboot if required. Install Node.js 24 LTS x64 in Program Files, IIS URL Rewrite
+2.1 x64 and IIS Application Request Routing 3.0 x64. Offline installers are fine.
+https://nodejs.org/en/download
+https://www.iis.net/downloads/microsoft/url-rewrite
+https://www.iis.net/downloads/microsoft/application-request-routing
+
+2. In elevated Windows PowerShell on the new server
+
+Set-Location C:\GatepassSetup
+Get-NetIPConfiguration
+$ip = '10.42.30.10'
+Test-NetConnection 10.42.0.20 -Port 1433
+
+Use a separate local standard user. If it does not exist, create it once.
+
+New-LocalUser -Name svc_gatepass -Password (Read-Host 'New Windows service password' -AsSecureString)
+Add-LocalGroupMember -SID 'S-1-5-32-545' -Member "$env:COMPUTERNAME\svc_gatepass"
+
+The user needs a Windows profile, batch logon rights and interactive logon during
+setup through Secondary Logon. Keep it out of Administrators. Update the scheduled
+task credentials whenever the local user's password changes.
+
+3. HTTPS with an IP address
+Prefer an existing trusted server certificate with this IP in its IP SAN and
+the private key in Local Computer > Personal. Otherwise create a local certificate
+on the new server once using the command below. It expires after one year.
+
+.\Setup-LAN.ps1 -Mode CreateCertificate
+
+Record the displayed SHA256 separately. Copy ONLY the generated public .cer file
+to each client. On the server and Windows client PCs open elevated PowerShell
+in the folder containing the .cer file. Set $ip to the application server IP.
+
+$ip = '10.42.30.10'
+$file = ".\Gatepass-$ip.cer"
+Get-FileHash -LiteralPath $file -Algorithm SHA256
+
+Compare the hash with the original on the server through a trusted channel.
+Only if the hashes match, install the certificate on that computer.
+
+Import-Certificate -FilePath $file -CertStoreLocation Cert:\LocalMachine\Root
+
+Restart browsers. Devices that use a separate certificate store need equivalent
+trust setup. Never ignore browser warnings. Renew before expiry or an IP change.
+
+4. Run the checks on the server. If PowerShell was closed, set $ip again.
+
+Set-Location C:\GatepassSetup
+.\Setup-LAN.ps1 -Mode Check
+
+The SQL exception skips verification of SQL Server identity, creating a risk of
+impersonation even with encryption. It does not disable browser HTTPS validation.
+Setup-LAN selects this exception. Add -VerifySqlCertificate to Check and Install
+when SQL uses a trusted certificate with IP SAN 10.42.0.20.
+
+5. Back up SQL and take a recoverable snapshot of the dedicated application VM.
+Stop the old Gatepass application and sync tasks at cutover. Starting the new
+instance runs normal pass-expiry maintenance. HRMS scheduled sync stays off.
+Enter the real private IPv4 CIDRs as seen by IIS after routing or NAT.
+Separate ranges with commas. Example syntax only: 10.11.0.0/24,10.12.0.0/24
+
+.\Setup-LAN.ps1 -Mode Install
+
+Enter the local service password, the SQL gatepass_user password in the new window,
+then separate cslsuperadmin and staff starter passwords. Protect shared credentials.
+Do not reuse previously disclosed administrator passwords. Employees with personal
+passwords and existing shared gate accounts keep their stored SQL credentials.
+The SQL secret is encrypted for the Windows task account. Policy settings are in
+C:\ProgramData\GatePass\policy.json. The scheduled task is Chandan Gatepass.
+
+6. Verify on the server and repeat after a reboot.
+
+.\Setup-LAN.ps1 -Mode Verify
+
+From each plant, test sign-in, refresh, approval and gate isolation. No port
+forwarding is needed. Do not expose this site on the public internet.
+If routing fails check the Private profile, firewall and IIS IP allowlist.
+For HRMS use a separately approved SQL reader and IP-based connection settings.
+Preview and reconcile employee data before enabling any automatic sync.
+
+Recovery
+Install is for a fresh server. It enables ARR proxying server-wide and refuses
+existing HTTPS bindings and installation directories. Preserve diagnostics if
+setup fails. Check IIS logs and Task Scheduler history. For rollback stop the
+Gatepass site, disable and stop the Chandan Gatepass task and confirm port 8174
+is no longer listening. Restore the application VM snapshot if necessary, keep
+SQL data intact, and reconcile movements before resuming the prior application.

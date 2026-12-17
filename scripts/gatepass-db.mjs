@@ -2,16 +2,19 @@ import driver from 'mssql';
 import {execFileSync} from 'node:child_process';
 import {join} from 'node:path';
 
-export async function connect({trustServerCertificate=false}={}){
-  const password=Buffer.from(execFileSync(join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe'),
+function profilePassword(){
+  return Buffer.from(execFileSync(join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe'),
     ['-NoProfile','-NonInteractive','-Command',`
       $ErrorActionPreference='Stop'
       $env:PSModulePath=Join-Path $PSHOME 'Modules'
       $p=Get-Content -LiteralPath (Join-Path $env:LOCALAPPDATA 'GatePass\\gatepass_user.dpapi') | ConvertTo-SecureString
       [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([Net.NetworkCredential]::new('',$p).Password))`],
     {windowsHide:true,encoding:'utf8',stdio:['pipe','pipe','ignore']}),'base64').toString('utf8');
+}
+
+export async function connect({trustServerCertificate=false,lan=false,password=profilePassword()}={}){
   const pool=await new driver.ConnectionPool({
-    server:'VM-CSLHR.CSL.COM',database:'Gatepass',user:'gatepass_user',password,
+    server:lan===true?'10.42.0.20':'VM-CSLHR.CSL.COM',database:'Gatepass',user:'gatepass_user',password,
     options:{encrypt:true,trustServerCertificate:trustServerCertificate===true,appName:'Gatepass'},
     requestTimeout:60000
   }).connect();

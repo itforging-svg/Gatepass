@@ -56,6 +56,14 @@ function metrics(items){
 }
 function table(headers,rows,empty){return '<div class="scroll"><table><thead><tr>'+headers.map(v=>'<th scope="col">'+v+'</th>').join('')+'</tr></thead><tbody>'+ (rows.length?rows.map(row=>{let col=0;return row.replace(/<td(?=[ >])/g,()=>'<td data-title="'+esc(headers[col++])+'"')}).join(''):'<tr><td colspan="'+headers.length+'" class="empty">'+empty+'</td></tr>')+'</tbody></table></div>'}
 function plantSelect(){return '<label>Plant<select id="plant-select">'+plants(plant)+'</select></label>'}
+function newRequestKey(){
+ if(typeof crypto.randomUUID==='function')return crypto.randomUUID();
+ // getRandomValues is available on private HTTP origins as well.
+ const bytes=crypto.getRandomValues(new Uint8Array(16));
+ bytes[6]=(bytes[6]&15)|64;
+ bytes[8]=(bytes[8]&63)|128;
+ return Array.from(bytes,(b,i)=>([4,6,8,10].includes(i)?'-':'')+b.toString(16).padStart(2,'0')).join('');
+}
 function nav(){
  const m=session.member;
  const pages=session.manager?['Admin overview','Plants',...(session.rootAdmin?['Gate logins']:[]),'Users & workers','Departments & HODs','Approvals','Pass register',...(session.superadmin?['Deleted passes']:[]),...(loginInfo.hrms?['HRMS integration']:[])]:
@@ -246,7 +254,7 @@ function assign(email='',workerOnly=false){
  numberStages();
 }
 function superNewPass(email){
- requestKey=crypto.randomUUID();
+ requestKey=newRequestKey();
  const available=members.filter(m=>m.enabled&&m.hr_active!==0&&plantActive(m.plant));
  const label=m=>m.employee_code+' · '+m.name+' · '+plantLabel(session.plants.find(p=>p.id===m.plant));
  const chosen=available.find(m=>m.email===email);
@@ -267,7 +275,7 @@ function superNewPass(email){
 }
 async function newPass(){
  if(session.superadmin)return superNewPass();
- requestKey=crypto.randomUUID();
+ requestKey=newRequestKey();
  const m=session.member;
  const context='<p class="hint">'+esc(plantName(m.plant))+' · '+esc(m.department)+'</p>';
  const head=m.role==='HOD';

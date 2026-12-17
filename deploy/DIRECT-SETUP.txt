@@ -1,0 +1,109 @@
+GATEPASS | DIRECT NODE.JS HOSTING ON WINDOWS
+
+Staff, HOD and gates     http://10.42.30.10:8080/login
+Superadmin               http://10.42.30.10:8080/admin
+Existing SQL Server      10.42.0.20 TCP 1433 / Gatepass / gatepass_user
+
+Node.js serves the app directly on the specified IPv4 address. The Windows
+startup task GatepassDirect uses built-in Local Service. No Windows user to
+create, Windows password to enter, IIS, ARR, DNS, domain join or client
+certificate installation is needed. No employee data or passwords ship in the kit.
+
+HTTP does not encrypt browser traffic. Anyone on the traffic path could read
+passwords, take sessions or alter pass data. Use only on isolated, protected
+plant links or encrypted VPNs. Never forward 8080 to the internet. Prefer
+trusted HTTPS wherever possible. SQL encryption is a separate setting.
+
+BEFORE INSTALLATION
+1. Use the dedicated Windows application server assigned 10.42.30.10, with
+   a trusted Private network profile, Windows Firewall and Task Scheduler.
+   Keep Node.js 24 x64 current in C:\Program Files\nodejs. If already installed,
+   leave it there. The kit includes the app dependencies. No npm or Git needed.
+   https://nodejs.org/en/download
+2. Have IT confirm routing and the private IPv4 networks that this server sees
+   after NAT or VPN for each plant. Start with a single approved test PC's
+   source address followed by /32 if needed. A subnet must start at its network
+   address. Example format only, 10.42.0.0/24,172.16.1.3/32.
+3. Back up the database and plan the switch. Rotate any SQL password previously
+   shared in chat with the DBA and keep the new value private. Confirm that
+   the existing database is ready. No database migration is included.
+4. Stop the prior Gatepass app and any sync jobs before starting this one.
+   If present, stop the old Gatepass IIS site on 8080 and disable and stop the
+   old Chandan Gatepass task. Keep the old files and other IIS sites intact.
+   If the old installer stopped at account lookup, there may be nothing to stop.
+   Starting the new app runs normal maintenance including pass expiry.
+
+INSTALL
+Compare the outer ZIP SHA-256 with the release checksum from a trusted source.
+Extract the outer ZIP to C:\GatepassDirectKit. Leave app.zip inside untouched.
+Open 64-bit Windows PowerShell 5.1 as Administrator on the application server.
+
+Set-Location C:\GatepassDirectKit
+.\Setup-Direct.ps1 -Mode Check
+
+Check verifies the package, host, ports and SQL TCP reachability. Fix any
+errors before continuing. Install repeats these checks.
+
+With trusted SQL certificates valid for the SQL address, run
+
+.\Setup-Direct.ps1 -Mode Install
+
+If the existing SQL certificate exception is still required, use this command
+instead. The SQL connection remains encrypted, but an impersonator could
+capture credentials or data because the SQL server identity is not verified.
+
+.\Setup-Direct.ps1 -Mode Install -TrustGatepassCertificate
+
+Enter the approved plant ranges separated by commas, a new cslsuperadmin
+password, a different staff starter password, and finally the gatepass_user
+SQL password. Use strong unique credentials. The shared starter can grant
+access to unactivated accounts. Limit its distribution and use individual
+activation wherever possible. Existing individual and gate passwords remain
+in SQL. The SQL login and schema checks use read-only queries.
+
+VERIFY
+.\Setup-Direct.ps1 -Mode Verify
+
+Run Verify again after a planned reboot. From a PC at each plant, run
+
+Test-NetConnection 10.42.30.10 -Port 8080
+
+Check the exact login and admin links above, sign-in, refresh, approvals,
+printing and gate access with authorized test records. Confirm a PC outside
+the approved ranges cannot connect. If SQL works locally but a remote plant
+cannot connect, check routing, NAT, the effective firewall policy and the
+approved ranges. This app does not trust headers from a forwarding proxy.
+
+OPERATIONS
+Keep the extracted kit for these commands. Run them as Administrator.
+.\Setup-Direct.ps1 -Mode Stop
+.\Setup-Direct.ps1 -Mode Start
+.\Setup-Direct.ps1 -Mode Verify
+
+Stop disables the startup task and the GatepassDirect-HTTP firewall rule.
+To rotate the SQL password, stop first, coordinate the SQL change with the
+DBA, run .\Setup-Direct.ps1 -Mode UpdateSql, then Start and Verify.
+
+Only administrators, SYSTEM and the dedicated task SID receive folder access.
+Keep C:\Program Files\GatepassDirect and backups private. Machine DPAPI protects
+sql.dpapi. Other processes on this machine could decrypt it if given file access.
+Never copy it to a different server. policy.json contains password hashes and
+plantNetworks. Changes require a restart. Once SQL certificate trust is fixed,
+set trustGatepassCertificate to false. To change approved ranges, stop first,
+update both policy.json and the remote addresses on GatepassDirect-HTTP, then
+start and verify from allowed and denied PCs. Retain the existing file ACLs.
+Microsoft sign-in and scheduled HRMS sync stay off. No HRMS targets are
+approved by this kit. Existing employee records remain in the SQL database.
+
+RECOVERY
+If Install stops before task registration, correct the error and repeat Check.
+If the configuration is retained after a failed start, use Start after fixing
+the cause. If the task has stopped unexpectedly, use Stop before Start.
+Check Task Scheduler > GatepassDirect > Last Run Result. Application codes
+10 (0xA) policy or plant ranges, 11 (0xB) credential file or ACL,
+12 (0xC) SQL login, network or certificate, 13 (0xD) server name VM-CSLHR,
+database, schema or read grants, 14 (0xE) address or port conflict.
+A different result may indicate Windows policy or Node.js startup problems.
+To roll back, run Stop, confirm there is no listener at 10.42.30.10:8080,
+and only then resume the prior approved app. Keep all new SQL movements and
+reconcile them. No IIS settings, existing accounts or old files are overwritten.

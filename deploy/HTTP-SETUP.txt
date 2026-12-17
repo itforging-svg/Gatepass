@@ -1,0 +1,91 @@
+GATEPASS | OPTIONAL HTTP-ONLY LAN INSTALLATION | 10.42.30.10
+
+Employee, HOD and gate login    http://10.42.30.10:8080/login
+Superadmin                      http://10.42.30.10:8080/admin
+Gate login management           http://10.42.30.10:8080/admin?section=gate-logins
+
+This kit requires no domain join, DNS record or browser certificate installation.
+HTTP exposes passwords, session cookies and employee information to interception
+and modification by anyone on the traffic path. This includes administrative
+requests. Use isolated trusted networks or encrypted VPN links. Never publish
+port 8080 on the internet. Restrict routes and firewall rules to approved plants.
+Keep port 8174 local. No Microsoft sign-in or scheduled HRMS sync is configured.
+
+For a fresh, dedicated Windows Server 2022 or 2025 with Desktop Experience.
+Do not install over the HTTPS kit or an interrupted installation. The application
+server must already have 10.42.30.10 assigned and its trusted LAN must use
+the Windows Private network profile. The SQL database remains at 10.42.0.20.
+
+1. Extract this kit to C:\GatepassHTTP on the new application server. Leave the
+inner ZIP intact. Open elevated 64-bit Windows PowerShell 5.1 and run
+
+Set-Location C:\GatepassHTTP
+.\Setup-HTTP.ps1 -Mode Prepare
+
+Reboot if required. Install Node.js 24 LTS x64 in Program Files, IIS URL Rewrite
+2.1 x64 and IIS Application Request Routing 3.0 x64. Offline installers work.
+https://nodejs.org/en/download
+https://www.iis.net/downloads/microsoft/url-rewrite
+https://www.iis.net/downloads/microsoft/application-request-routing
+
+2. Open elevated Windows PowerShell again and run
+
+Set-Location C:\GatepassHTTP
+.\Setup-HTTP.ps1 -Mode Check
+
+This checks prerequisites and SQL TCP connectivity. SQL authentication is
+checked during Install. Resolve any preflight errors before proceeding.
+The web server needs access to 10.42.0.20 TCP 1433. No migration is required.
+The SQL connection still uses encryption. Its certificate check is bypassed by
+this wrapper, so SQL impersonation remains possible. Add -VerifySqlCertificate
+to Check and Install once SQL has a trusted certificate valid for 10.42.0.20.
+
+3. Check reports whether the local Windows user svc_gatepass is available.
+If it is missing, the Install command below creates it with a new Windows
+password you enter privately. Save that password for task maintenance.
+If it exists, the installer asks for its existing Windows password and
+does not reset it. Disabled accounts and administrators are rejected.
+If a previous install stopped at IdentityNotMappedException, use the updated
+scripts and run Check and Install. Do not delete files or reset SQL passwords.
+
+The account needs batch logon rights and interactive logon during setup through
+Secondary Logon. Keep it out of Administrators. Update the scheduled task when
+the service password changes. Use -ServiceAccount username for another local user.
+
+4. Back up the existing database, take a recoverable server snapshot and stop
+the previous app and sync tasks at cutover. The app runs pass expiry on startup.
+Ask network IT for the actual approved plant source CIDRs as seen by IIS.
+
+.\Setup-HTTP.ps1 -Mode Install -CreateServiceAccount
+
+Enter the comma-separated private IPv4 CIDRs. Example format only
+10.11.0.0/24,10.12.0.0/24
+For a single workstation use its exact source IP followed by /32.
+Enter the local Windows password, the gatepass_user SQL password in the second
+window, then distinct Superadmin and staff starter passwords. Existing personal
+and gate password hashes remain in SQL. Use unique credentials and restrict
+shared starter access. The service account protects the SQL secret with DPAPI.
+
+The installer enables IIS ARR proxying server-wide, binds Gatepass to the
+specified IP and port 8080, applies an IIS allowlist and adds a scoped Windows
+firewall rule. Review other firewall rules. The task is Chandan Gatepass.
+Policy is stored at C:\ProgramData\GatePass\policy.json. Keep it private.
+
+5. Verify on the server and repeat after reboot
+
+.\Setup-HTTP.ps1 -Mode Verify
+
+From each plant check
+
+Test-NetConnection 10.42.30.10 -Port 8080
+
+Use the exact HTTP URLs above. Check sign-in, refresh, print, approvals and gate
+isolation. Verify denied access from outside the approved ranges. If a browser
+requires HTTPS by company policy, use the HTTPS deployment instead.
+
+Recovery
+Keep installation errors and logs. Inspect IIS, scheduled task history and SQL
+access. Stop the Gatepass site, disable and stop the Chandan Gatepass task, and
+verify no listener remains on 8174. If required, restore the application server
+snapshot, preserve SQL records and reconcile movements before resuming the old
+app. The installer never overwrites an existing installation.

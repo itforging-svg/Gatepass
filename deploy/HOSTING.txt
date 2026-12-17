@@ -1,0 +1,101 @@
+GATEPASS | WINDOWS SERVER HOSTING KIT | f7b1fbf
+
+Scope
+Use a fresh, dedicated Windows Server 2022 or 2025 member server with Desktop Experience.
+The installer creates a single site at https://gatepass.csl.com and runs the supplied
+Node application on 127.0.0.1 port 8174. It keeps the existing Gatepass SQL database on
+VM-CSLHR.CSL.COM port 1433. It does not create a database, change the schema, enroll
+certificates, change DNS, or enable scheduled HRMS sync. Starting the app runs normal
+maintenance, including expiry of unused passes. Use an approved cutover window.
+
+Before you install
+1. Back up Gatepass SQL and take a recoverable VM snapshot. Retain the current launcher.
+   Stop the old application and any sync tasks before starting the new instance.
+   Never restore the production database just to undo an application deployment.
+2. Assign a stable IP. Confirm network routing from each plant. Identify the actual
+   private IPv4 source subnets IIS will see, including any VPN or NAT addresses.
+   The installer supports private IPv4 CIDRs only. Do not publish to the internet.
+3. Arrange a dedicated non-administrator account, for example CSL\svc_gatepass.
+   It needs log on as a batch job and a Windows profile. Initial setup opens an
+   interactive PowerShell window as that account using Secondary Logon. If policy
+   prohibits interactive logon, arrange an IT-managed credential setup instead.
+4. Install a trusted web server certificate with a private key for gatepass.csl.com
+   in Local Computer > Personal on the application server. Install the issuing CA
+   chain on clients. By default SQL requires a trusted certificate valid for
+   VM-CSLHR.CSL.COM. Install its CA chain on the app server or see the temporary
+   exception below. Do not copy old DPAPI files. Rotate previously
+   disclosed credentials with IT before cutover. Never send passwords in chat.
+5. Extract this kit to a local directory, e.g. C:\GatepassSetup. Leave the inner
+   release ZIP intact. Use elevated 64-bit Windows PowerShell 5.1. Review the
+   script under your organization's script signing policy. No Git or npm needed.
+
+Setup
+Set-Location C:\GatepassSetup
+.\Install-Gatepass.ps1 -Mode Prepare
+
+Restart if Windows requests it. Install Node.js 24 LTS x64 in the default folder,
+IIS URL Rewrite 2.1 x64, then IIS Application Request Routing 3.0 x64.
+https://nodejs.org/en/download
+https://www.iis.net/downloads/microsoft/url-rewrite
+https://www.iis.net/downloads/microsoft/application-request-routing
+
+.\Install-Gatepass.ps1 -Mode Check
+
+Check is read-only. It checks TCP connectivity, not SQL credentials. If multiple site
+certificates match, supply -Thumbprint with the correct certificate on Check and Install.
+Resolve failures first. Never remove existing HTTPS bindings to pass this check.
+
+Replace BOTH examples below with your actual values. Include all plant networks.
+$account = 'CSL\svc_gatepass'
+$networks = @('10.11.0.0/24','10.12.0.0/24')
+.\Install-Gatepass.ps1 -Mode Install -ServiceAccount $account -PlantNetworks $networks
+
+Temporary SQL exception (choose this command INSTEAD of the preceding Install command)
+.\Install-Gatepass.ps1 -Mode Install -ServiceAccount $account -PlantNetworks $networks -TrustGatepassCertificate
+
+Only the Gatepass database on VM-CSLHR.CSL.COM skips server identity checks.
+TLS stays encrypted, but an impersonator could intercept credentials or data.
+HTTPS and HRMS certificate requirements are unchanged. The option is saved across
+reboots. Once trust is fixed, change trustGatepassCertificate to false in the protected
+policy JSON, preserve all other fields, restart the task and run Verify.
+
+Enter the Windows service password, then the SQL password for gatepass_user in
+the second window. Finally set distinct cslsuperadmin and employee starter passwords.
+These last two configure the new host. Individual employee and gate passwords already
+stored in SQL remain in effect. Anyone knowing a shared starter and an eligible employee
+ID could sign in. Restrict distribution and move to individual credentials before broad
+access. Keep the server policy and its backups restricted to administrators.
+
+The installer enables ARR proxying server-wide, adds a site-specific IIS allowlist,
+creates the Chandan Gatepass startup task, and adds a scoped Domain/Private firewall
+rule for TCP 443. Review existing firewall rules. Do not open 8174 to the network.
+The local HTTPS check uses loopback with the real site name and certificate verification.
+The application folder is C:\Program Files\ChandanGatepass\f7b1fbf.
+The protected policy is C:\ProgramData\GatePass\policy.json.
+The SQL credential is protected under the service account's local profile.
+
+Validation
+.\Install-Gatepass.ps1 -Mode Verify
+
+After success, set the internal DNS A record gatepass.csl.com to this server's IPv4.
+Avoid an AAAA record for this IPv4-only deployment. From each plant test
+Resolve-DnsName gatepass.csl.com
+Test-NetConnection gatepass.csl.com -Port 443
+
+Check https://gatepass.csl.com/login and https://gatepass.csl.com/admin.
+Test sign-in, refresh, authorization, QR printing and plant isolation with authorized
+test records. Reboot during the change window and run Verify again. Ensure only one
+application instance is active. Review HRMS policy and re-enter the HRMS reader
+credential under the new account before any sync. See DEPLOY.md in the release for
+HRMS guidance. The existing database is already upgraded. Skip migration scripts.
+
+Recovery
+If an install fails, read the first error. Check Task Scheduler history for Chandan
+Gatepass and IIS logs. Verify the SQL certificate chain, task credentials, batch
+logon rights, IP ranges and bindings. No passwords should be pasted into logs.
+Install refuses to overwrite an existing installation. Do not delete protected folders.
+For an interrupted installation, preserve diagnostics and restore the dedicated
+application VM to its pre-install snapshot before retrying. This does not restore SQL.
+If cutover fails, restrict the IIS site, disable and stop the new startup task and
+confirm no listener remains on 8174. Revert DNS if changed, resume the previous
+approved application, and reconcile movements recorded during the switch.

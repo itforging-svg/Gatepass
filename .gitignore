@@ -6,3 +6,4 @@ policy.json
 preview-access.json
 sql-access.json
 *.dpapi.*
+/deploy/lan.local.json

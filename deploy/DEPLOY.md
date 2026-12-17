@@ -1,5 +1,13 @@
 # GatePass intranet deployment
 
+The repository uses example LAN addresses. For the direct kit, copy `deploy/lan.example.json` to `deploy/lan.local.json` once and set both addresses privately before building. Follow the [build instructions](../README.md#build-the-kit). The IIS wrapper scripts are release-specific templates. Use matching addresses, package names and checksums for your deployment.
+
+For direct Node.js hosting on 10.42.30.10 without IIS or a named service account, see [DIRECT-SETUP.txt](DIRECT-SETUP.txt). Build that separate HTTP kit from the project root with `.\scripts\package-intranet.ps1 -Direct -Destination D:\Releases\GatepassDirect`. Use a new destination outside the source tree. Distribute the outer ZIP with its checksum. The build inserts the inner ZIP checksum into the installer. Use the packaged script on the application server.
+
+Optional HTTP kit only. Setup-HTTP.ps1 explicitly enables browser traffic over port 8080 for the private LAN IP. Its IIS binding, Host rule, browser origin and firewall port must match. Read HTTP-SETUP.txt for this deployment instead of the HTTPS instructions below. Browser passwords, session IDs and data are exposed to interception. Keep access restricted to approved plant networks. SQL encryption is independent.
+
+For standalone LAN setup use the hosting kit's LAN instructions. A private IPv4 lanIP in the policy selects HTTPS by IP and SQL at 10.42.0.20. The LAN installer binds IIS to this IP without SNI, uses a local task account and configures the matching Host rule. Skip the DNS, domain account and Entra steps in that mode.
+
 This release changes sign-in, activation, approvals and the database schema. Stage it with synthetic records before scheduling cutover. Keep the existing production instance unchanged until the checks below pass. The local development launcher uses an empty, temporary SQLite database and has no live SQL or HRMS connection.
 
 ## Shared gate accounts
@@ -32,7 +40,7 @@ The workspace checks for updates every 15 seconds while visible, pausing during 
 
 1. Back up GatePass SQL Server and IIS. Record the previous application version and scheduler state. Keep the package private. Verify its SHA-256 against the release checksum received through a trusted channel.
 2. Use a dedicated non-administrator Windows account with a loaded profile. Install Node.js 24 x64 in Program Files and retain Windows PowerShell. Extract into a new directory. Only IT administrators should modify the program and policy files. Grant the service identity read and execute access.
-3. Install trusted HTTPS and SQL certificates with DNS names matching their services. Install the issuing CA chain. Both GatePass and HRMS verify SQL Server identity. Older settings that skipped validation must be replaced.
+3. Install trusted HTTPS and SQL certificates matching their DNS names. Install the issuing CA chain. For a temporary exception, pass -TrustGatepassCertificate to the hosting installer in Install mode. Only the Gatepass connection to VM-CSLHR.CSL.COM skips certificate validation. Encryption remains on, but a server impersonating SQL Server could intercept data and credentials. HTTPS and HRMS are unaffected. After fixing trust, set trustGatepassCertificate to false in the protected policy, restart the task and run Verify.
 4. Stop old application instances and tasks before changing production credentials or data. In each environment, have the DBA apply `scripts/security-upgrade.sql` to the existing Gatepass database. The script adds the security event table and restricts modification by the application principal. Check the database principal name and grants. Do not grant the runtime account database ownership, schema alteration, event deletion or event updates. Do not run the legacy full migration for this upgrade.
 5. Ask the DBA to rotate the previously shared application SQL password. Record date, operator and rotation ticket outside the package. Under the task identity, run `.\scripts\save-gatepass-password.ps1` and enter the new value at the protected prompt. Use the separate HRMS reader only for SELECT on approved tables or a dedicated view. Check effective database permissions.
 
