@@ -11,7 +11,7 @@ export function fixture({starterEnabled=false}={}){
   const operator=randomUUID(),email=code=>code.toLowerCase()+'@chandansteel.net';
   const admin='entra:'+operator;
   async function call(who,path,body,status=200){
-    const principal=who==='superadmin'?{mode:'admin',email:'local:cslsuperadmin',superadmin:true,correct:true}:who==='admin'||who==='corrector'?
+    const principal=typeof who==='object'?who:who==='superadmin'?{mode:'admin',email:'local:cslsuperadmin',superadmin:true,correct:true}:who==='admin'||who==='corrector'?
       {mode:'admin',email:admin,correct:who==='corrector'}:{mode:'staff',email:email(who)};
     const headers={origin,'content-type':'application/json','X-Gate-Mode':principal.mode};
     const req=new Request(origin+'/api/'+path,{headers,method:body?'POST':'GET',body:JSON.stringify(body)});

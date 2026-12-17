@@ -23,12 +23,12 @@ page.setDefaultTimeout(4500);
 page.on('pageerror',err=>console.error(err));
 const click=act=>page.locator('[data-act="'+act+'"]:visible').first().click();
 const nav=name=>page.locator('#navigation').getByText(name,{exact:true}).click();
-const login=async code=>{
+const login=async (code,credential=password,query='')=>{
  const admin=code==='cslsuperadmin';
- await page.goto(origin+(admin?'/admin':'/login'));
+ await page.goto(origin+(admin?'/admin':'/login')+query);
  const form=page.locator(admin?'#superadmin-login':'#staff-login');
  await form.locator('[name=code]').fill(code);
- await form.locator('[name=password]').fill(password);
+ await form.locator('[name=password]').fill(credential);
  await form.locator('[type=submit]').click();
  await page.locator('#account [data-act=back-login]').waitFor();
 };
@@ -39,7 +39,14 @@ const submit=async id=>{
 };
 try{
  app.listen(port,'127.0.0.1');
- await login('cslsuperadmin');
+ await login('cslsuperadmin',password,'?section=gate-logins');
+ await page.getByRole('heading',{name:'Gate logins',exact:true}).waitFor();
+ await nav('Plants');
+ await page.locator('#primary [data-act=page]').click();
+ await page.getByRole('button',{name:'Set up gate login'}).first().click();
+ await page.locator('#gate-account [type=submit]').click();
+ const secret=await page.locator('#gate-secret').textContent();
+ await click('close');
  await nav('Plants');
  await click('plant-approvals');
  for(const kind of ['fallback','authorization']){
@@ -87,6 +94,29 @@ try{
  const history=await paper.locator('.paper-approval').textContent();
  assert.ok(history.includes('HOD · A')&&history.includes('Auth · AUTH'));
  assert.equal(await paper.locator('svg').count(),1);
+ await page.goto(origin+'/login');
+ await page.locator('#account [data-act=back-login]').waitFor();
+ await logout();
+ await login('admin_ch01',secret);
+ await page.reload();
+ await click('detail');
+ await click('exit');
+ await click('return');
+ await page.locator('#dialog').getByText('Return recorded',{exact:false}).waitFor();
+ await click('close');
+ await logout();
+ const {id}=await f.request('EMP');
+ await f.call('superadmin','manage/super-pass',{action:'approve',id,status:'Pending',reason:'HOD cover'});
+ await login('cslsuperadmin');
+ await nav('Approvals');
+ await click('detail');
+ await click('super-authorize');
+ await page.locator('#super-action [name=reason]').fill('Authorization cover');
+ await page.locator('#super-action [type=submit]').click();
+ await page.locator('#dialog').getByText(/Superadmin authorized on behalf/).waitFor();
+ assert.equal(f.db.prepare('SELECT status FROM passes WHERE id=?').get(id).status,'Approved');
+ console.log('Superadmin final authorization passed.');
+ console.log('Gate credential issue, sign-in, refresh, exit and return passed.');
  console.log('Plant defaults, employee override, two staff decisions and print passed.');
 } catch(err){
  console.error(await page.locator('#error,#login-error').allTextContents());

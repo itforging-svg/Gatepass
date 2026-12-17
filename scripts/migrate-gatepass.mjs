@@ -16,8 +16,9 @@ try{
   local.exec('BEGIN');
   const schema=readFileSync(new URL('./gatepass-schema.sql',import.meta.url),'utf8');
   for(const part of schema.split(/^GO\s*$/m))await tx.request().batch(part);
-  for(const table of ['plant_names','admin_access','members','departments','passes','staff_imports','hrms_config','hrms_links','hrms_runs']){
+  for(const table of ['plant_names','admin_access','members','departments','passes','staff_imports','hrms_config','hrms_links','hrms_runs','authorization_rules','gate_accounts']){
     const cols=local.prepare('pragma table_info('+table+')').all();
+    if(!cols.length&&['authorization_rules','gate_accounts'].includes(table))continue;
     const fields=cols.map(c=>'['+c.name+']').join(',');
     const spec=cols.map(c=>'['+c.name+'] '+(c.type==='INTEGER'?'bigint':'nvarchar(max)')).join(',');
     const rows=local.prepare('SELECT * FROM '+table).all();

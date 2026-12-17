@@ -165,11 +165,21 @@ async function superPass(db,body,actor,uid,activePlant){
    if(next==='Approved'&&pass.pass_date<istDay(now))next='Expired';
    event.label='Pass restored as '+next;
    event.note=field(body.reason,250);
+ }else if(action==='authorize'&&pass.status==='Pending'){
+   if(actor!=='local:cslsuperadmin')fail(403,'Only cslsuperadmin can override authorization.');
+   activePlant(pass.plant);
+   if(pass.pass_date<istDay(now)||!authorizationProgress(pass,JSON.parse(pass.history))?.ready)
+     fail(409,'A current pass with completed HOD approval is required.');
+   next='Approved';
+   event.stage='authorization';
+   event.decision='approve';
+   event.label='Superadmin authorized on behalf of all remaining approvers';
+   event.note=field(body.reason,250);
  }else if(action==='approve'&&pass.status==='Pending'){
    activePlant(pass.plant);
    if(pass.pass_date<istDay(now))fail(409,'The pass date has passed.');
    const auth=authorizationProgress(pass,JSON.parse(pass.history));
-   if(auth?.ready)fail(409,'Only the assigned authorization approver can complete this stage.');
+   if(auth?.ready)fail(409,'Use the separate authorization action for this stage.');
    next=auth?'Pending':'Approved';
    event.hodComplete=true;
    event.stage='hod';
@@ -228,7 +238,13 @@ async function api(req,env,url,parsed){
  if(!get&&!parsed&&path==='/api/export'&&db.transaction)
    return db.transaction(tx=>api(req,{...env,DB:tx},url,body));
  let member=null;
- if(mode==='staff'){
+ const gatePlant=env.localAuth&&principal?.gatePlant;
+ if(gatePlant){
+   if(!(get&&['/api/session','/api/passes'].includes(path))&&
+     !(!get&&path==='/api/action'&&['exit','return'].includes(body.action)))fail(403,'Gate access only.');
+   member={role:'Gate',sharedGate:true,plant:gatePlant,name:accountEmail,employee_code:accountEmail,
+     email:accountEmail,person:identity,department:'Security'};
+ }else if(mode==='staff'){
    if(path==='/api/session')await run("UPDATE members SET person_id=COALESCE(person_id,'roster:' || email),uid=? WHERE email=? AND uid IS NULL AND enabled=1 AND email LIKE '%@%'",identity,accountEmail).run();
    member=await run(`SELECT email,name,employee_code,plant,department,CASE WHEN reports=1 THEN 'HOD' ELSE role END AS role,reports,coordinator,register_access,
      ${personSql} AS person FROM hrms_members WHERE uid=? AND enabled=1`,identity).first();
@@ -238,11 +254,12 @@ async function api(req,env,url,parsed){
  const plantRows=(await db.prepare('SELECT plant AS id,name,enabled FROM plant_names ORDER BY plant').all()).results;
  const catalog=new Map(plantMaster.map(p=>[p.id,{...p,enabled:1}]));
  for(const row of plantRows) catalog.set(row.id,{...row,code:'CH'+String(row.id).padStart(2,'0')});
- const plants=[...catalog.values()].map(p=>{
+ const plants=[...catalog.values()].filter(p=>!gatePlant||p.id===gatePlant).map(p=>{
    const prefix=p.name.match(/^(\d+\/\d+)\s+/);
    return prefix?{...p,name:p.name.slice(prefix[0].length),branchKey:prefix[1]}:p;
  });
  const active=new Set(plants.filter(p=>p.enabled).map(p=>p.id));
+ if(gatePlant&&!active.has(gatePlant))fail(403,'Gate access is disabled.');
  if(member){
    const access=JSON.parse(member.register_access||'null');
    delete member.register_access;
@@ -269,7 +286,7 @@ async function api(req,env,url,parsed){
  }
  async function saveRule(key,rule,own=null,hod=false){
    if(rule===undefined)return;
-   const previous=await run('SELECT rule_json FROM authorization_rules WHERE scope_key=?',key).first();
+   const previous=await run('SELECT rule_json FROM authorization_rules WHERE enabled=1 AND scope_key=?',key).first();
    let encoded=null;
    if(rule!==null){
      if(!Array.isArray(rule.addresses)||rule.addresses.length>50)fail(400,'Invalid approval list.');
@@ -282,8 +299,8 @@ async function api(req,env,url,parsed){
      encoded=addresses.length?encodeApprovalRule(addresses,rule.mode):'[]';
    }
    if((previous?.rule_json??null)===encoded)return;
-   if(encoded===null)await run('DELETE FROM authorization_rules WHERE scope_key=?',key).run();
-   else await run('INSERT INTO authorization_rules(scope_key,rule_json) VALUES(?,?) ON CONFLICT(scope_key) DO UPDATE SET rule_json=excluded.rule_json',key,encoded).run();
+   if(encoded===null)await run('UPDATE authorization_rules SET enabled=0 WHERE scope_key=?',key).run();
+   else await run('INSERT INTO authorization_rules(scope_key,rule_json) VALUES(?,?) ON CONFLICT(scope_key) DO UPDATE SET rule_json=excluded.rule_json,enabled=1',key,encoded).run();
    await recordSecurity(db,accountEmail,hod?'fallback.hod':'authorization.rule',key,{before:previous?.rule_json??null,after:encoded});
  }
  const superadmin=!!env.localAuth&&managing&&principal?.superadmin===true;
@@ -301,13 +318,18 @@ async function api(req,env,url,parsed){
    return db.transaction(tx=>superPass(tx,body,accountEmail,uid,activePlant));
  }
  if(path==='/api/session'&&get){
+   if(rootAdmin){
+     const gates=(await db.prepare('SELECT plant FROM gate_accounts WHERE enabled=1').all()).results;
+     const enabled=new Set(gates.map(row=>row.plant));
+     for(const p of plants)p.gateEnabled=enabled.has(p.id);
+   }
    const profile=member?{...member,person:undefined}:null;
    return json({email,manager:managing,superadmin,rootAdmin,correct:managing&&principal?.correct===true,member:profile,plants});
  }
  if(path==='/api/manage/approve')fail(403,'Only the assigned approvers can decide a pass.');
  if(path.startsWith('/api/manage/')){
    if(path==='/api/manage/authorization'){
-     if(get)return json((await db.prepare('SELECT scope_key,rule_json FROM authorization_rules').all()).results);
+     if(get)return json((await db.prepare('SELECT scope_key,rule_json FROM authorization_rules WHERE enabled=1').all()).results);
      if(!parsed)return db.transaction(tx=>api(req,{...env,DB:tx},url,body));
      const plant=activePlant(body.plant);
      await saveRule('plant:'+plant,body.authorization);
@@ -343,7 +365,7 @@ async function api(req,env,url,parsed){
      const recent=(await run('SELECT records,logins,imported_at FROM staff_imports WHERE plant=? ORDER BY imported_at DESC LIMIT 3',plant).all()).results;
      return json({recent,progress:importProgress.get(plant)||null});
    }
-   if(path==='/api/manage/members'&&get)return json((await db.prepare("SELECT email,name,employee_code,plant,department,role,enabled,coordinator,shop_floor,approvers,designation,joining_date,enroll_no,grade,hr_active,hr_manager,reports,register_access,CASE WHEN password_hash IS NOT NULL AND password_hash NOT LIKE 'activate:%' THEN 1 ELSE 0 END AS has_password,CASE WHEN password_hash LIKE 'activate:%' THEN 1 ELSE 0 END AS reset_pending,CASE WHEN EXISTS (SELECT 1 FROM admin_access g WHERE g.owner_id='grant:' || hrms_members.email) THEN 1 ELSE 0 END AS super_grant FROM hrms_members ORDER BY plant,name").all()).results);
+   if(path==='/api/manage/members'&&get)return json((await db.prepare("SELECT email,name,employee_code,plant,department,role,enabled,coordinator,shop_floor,approvers,designation,joining_date,enroll_no,grade,hr_active,hr_manager,reports,register_access,CASE WHEN password_hash IS NOT NULL AND password_hash NOT LIKE 'activate:%' THEN 1 ELSE 0 END AS has_password,CASE WHEN password_hash LIKE 'activate:%' THEN 1 ELSE 0 END AS reset_pending,CASE WHEN EXISTS (SELECT 1 FROM admin_access g WHERE g.enabled=1 AND g.owner_id='grant:' || hrms_members.email) THEN 1 ELSE 0 END AS super_grant FROM hrms_members ORDER BY plant,name").all()).results);
    if(path==='/api/manage/passes'&&get){
      await expirePasses(db);
      const rows=await db.prepare("SELECT * FROM routed_passes WHERE status<>'Deleted' ORDER BY updated DESC,id DESC").all();
@@ -371,6 +393,7 @@ async function api(req,env,url,parsed){
          HAVING COUNT(CASE WHEN name=? COLLATE NOCASE THEN 1 END)=0 RETURNING plant`,
          plantSlots.length,name,name).first();
        if(!result)fail(409,'This plant already exists. Re-enable it if required.');
+       await run('INSERT INTO gate_accounts(plant) VALUES(?)',result.plant).run();
        return json(result);
      }
      const plant=plantId(body.plant);
@@ -385,6 +408,7 @@ async function api(req,env,url,parsed){
      if(!catalog.has(plant)||typeof body.enabled!=='boolean')fail(400,'Invalid plant selection.');
      await run('INSERT INTO plant_names(plant,name,enabled) VALUES(?,?,?) ON CONFLICT(plant) DO UPDATE SET enabled=excluded.enabled',
        plant,catalog.get(plant).name,Number(body.enabled)).run();
+     if(!body.enabled)env.localAuth?.forgetSessions('admin_ch'+String(plant).padStart(2,'0'));
      return json({ok:true});
    }
    if(path==='/api/manage/member'&&!get){
@@ -459,7 +483,7 @@ async function api(req,env,url,parsed){
    if(path==='/api/manage/disable'&&!get){
      const account=assignmentKey(body.email);
      await run('UPDATE members SET enabled=0,password_hash=NULL WHERE email=?',account).run();
-     await run('DELETE FROM admin_access WHERE owner_id=?','grant:'+account).run();
+     await run('UPDATE admin_access SET enabled=0 WHERE owner_id=?','grant:'+account).run();
      env.localAuth?.forgetSessions('grant:'+account);
      env.localAuth?.forgetSessions(account);
      return json({ok:true});
@@ -499,7 +523,7 @@ async function api(req,env,url,parsed){
      ' WHERE ('+where+') OR plant IN ('+extra.map(()=>'?').join(',')+')':'SELECT * FROM '+source+' WHERE '+where;
    const rows=await run(query+' ORDER BY updated DESC,id DESC',...(extra.length?[...args,...args,...extra]:args)).all();
    // Authorization grants only the current decision, never a plant-wide register.
-   const candidates=await run("SELECT * FROM routed_passes WHERE status='Pending' AND auth_route IS NOT NULL AND EXISTS (SELECT 1 FROM json_each(COALESCE(json_extract(auth_route,'$.any'),auth_route)) WHERE value=?)",member.email).all();
+   const candidates=gatePlant?{results:[]}:await run("SELECT * FROM routed_passes WHERE status='Pending' AND auth_route IS NOT NULL AND EXISTS (SELECT 1 FROM json_each(COALESCE(json_extract(auth_route,'$.any'),auth_route)) WHERE value=?)",member.email).all();
    const combined=new Map(rows.results.map(row=>[row.id,row]));
    for(const pass of candidates.results){
      const phase=authorizationProgress(pass,JSON.parse(pass.history));

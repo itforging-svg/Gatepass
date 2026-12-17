@@ -97,7 +97,7 @@ function showLogin(tab,warning=''){
  const admin=tab==='admin',activate=tab==='activate';
  const title=admin?'Administrator access':activate?'Activate your account':'Sign in to Gatepass';
  document.title=title+' | Gatepass';
- let section='<h1>'+title+'</h1><p>'+(admin?'Use your administrator account.':activate?'Your code is valid for 15 minutes. Choose a password of 6 to 128 characters.':local?'Enter your employee ID and password.':'Open your assigned workspace.')+'</p>'
+ let section='<h1>'+title+'</h1><p>'+(admin?'Use your administrator account.':activate?'Your code is valid for 15 minutes. Choose a password of 6 to 128 characters.':local?'Use your employee ID or plant gate ID and password.':'Open your assigned workspace.')+'</p>'
    +'<div class="entry-tabs" role="group" aria-label="Login type">'+['staff','admin'].map(id=>'<button type="button" data-act="login-tab" data-v="'+id+'" aria-pressed="'+(id===(activate?'staff':tab))+'" class="login-tab '+(id===(activate?'staff':tab)?'chosen':'')+'">'+icon(id)+(id==='staff'?'Staff login':'Admin login')+'</button>').join('')+'</div>'
    +(local?'':'<div class="verified"><span>Signed in as</span><strong>'+esc(email)+'</strong></div>');
  if(admin){
@@ -109,7 +109,7 @@ function showLogin(tab,warning=''){
    section+=owner?(local?'<a class="primary wide-login" href="/auth/start">Sign in with Microsoft</a>':button('Continue as administrator','admin-enter','primary wide-login')):
      loginInfo.superadmin?'':'<p class="error">Contact IT to configure administrator access.</p>';
  }else if(local){
-   section+='<form class="formgrid" id="staff-login">'+input('Employee ID','code','','text','autocomplete="username" maxlength="40"')
+   section+='<form class="formgrid" id="staff-login">'+input('Employee ID or gate ID','code','','text','autocomplete="username" maxlength="40"')
     +(activate?input('Individual activation code','activation','','password','maxlength="32" autocomplete="one-time-code"')+
       input('New password','password','','password','minlength="6" maxlength="128" autocomplete="new-password"')+
       input('Confirm password','confirm','','password','maxlength="128" autocomplete="new-password"'):
@@ -148,14 +148,26 @@ async function enterWorkspace(mode,resume=null){
  if($('dialog').open)$('dialog').close();
  workspaceMode=mode;
  if(!resume&&mode==='admin'&&loginInfo.local&&new URLSearchParams(location.search).get('section')==='hrms')page='HRMS integration';
+ if(!resume&&mode==='admin'&&new URLSearchParams(location.search).get('section')==='gate-logins')page='Gate logins';
  await refresh();
  if(!session||workspaceMode!==mode)return;
+ if(mode==='admin'&&!session.rootAdmin&&new URLSearchParams(location.search).get('section')==='gate-logins')
+   notice('Only cslsuperadmin can manage gate logins.');
  $('login').hidden=true;
  $('signin').replaceChildren();
  document.body.classList.remove('signed-out');
 }
+function renderGateLogins(){
+ heading('Gate logins','Choose a plant to generate or reset its gate password. Each password is shown once.');
+ const rows=session.plants.map(p=>{
+   const state=!p.enabled?'Plant disabled':p.gateEnabled?'Active':'Setup needed';
+   const action=p.enabled?button(p.gateEnabled?'Manage login':'Set up gate login','gate-account',p.gateEnabled?'secondary':'primary',p.id):'Enable plant first';
+   return '<tr><td><strong>'+esc(plantLabel(p))+'</strong></td><td><code>admin_'+esc(p.code.toLowerCase())+'</code></td><td>'+badge(state)+'</td><td>'+action+'</td></tr>';
+ });
+ $('workspace').innerHTML='<section class="panel admin-table">'+table(['Plant','Gate ID','Status','Actions'],rows,'')+'</section>';
+}
 function renderPlants(){
- heading('Plants','Manage locations and pause operations without losing pass history.',button('Add plant','plant-add','primary'));
+ heading('Plants',session.rootAdmin?'Manage locations and pause operations without losing pass history.':'Only cslsuperadmin can set up gate logins.',(session.rootAdmin?button('Gate logins','page','secondary','Gate logins'):'')+button('Add plant','plant-add','primary'));
  const rows=session.plants.map(p=>{
    const staff=members.filter(m=>m.plant===p.id&&m.enabled);
    const outside=passes.filter(v=>v.plant===p.id&&v.status==='Out').length;
@@ -163,6 +175,7 @@ function renderPlants(){
     +'<td>'+staff.length+'</td><td>'+outside+' out</td><td>'+badge(p.enabled?'Active':'Disabled')+'</td>'
     +'<td><div class="plant-tools">'+button('Manage','plant-users','rowlink',p.id)
     +(p.enabled?button('Approvals','plant-approvals','rowlink',p.id):'')
+    +(session.rootAdmin&&p.enabled?button(p.gateEnabled?'Gate login':'Set up gate login','gate-account','rowlink',p.id):'')
     +button('Rename','plant-name','rowlink',p.id)+button(p.enabled?'Disable':'Enable','plant-toggle','rowlink',p.id)+'</div></td></tr>';
  });
  $('workspace').innerHTML='<section class="panel admin-table">'+table(['Plant','Active staff','Currently out','Status','Actions'],rows,'')+'</section>';

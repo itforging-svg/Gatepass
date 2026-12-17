@@ -31,7 +31,7 @@ const drawings={
  print:'M6 8V3h12v5 M6 17H2V8h20v9h-4M6 13h12v8H6z'
 };
 const icon=name=>name?'<svg class="icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="'+drawings[name]+'"/></svg>':'';
-const navIcons={'HRMS integration':'database','Admin overview':'overview',Overview:'overview',Plants:'plant','Users & workers':'staff','Departments & HODs':'tree',Approvals:'admin','Pass register':'book','Deleted passes':'back',Register:'book','Gate desk':'exit','My requests':'pass'};
+const navIcons={'HRMS integration':'database','Admin overview':'overview',Overview:'overview',Plants:'plant','Gate logins':'key','Users & workers':'staff','Departments & HODs':'tree',Approvals:'admin','Pass register':'book','Deleted passes':'back',Register:'book','Gate desk':'exit','My requests':'pass'};
 const actIcons={bulk:'upload',template:'download',new:'add',assign:'add',export:'download',print:'print','back-login':'exit',password:'key','plant-add':'add'};
 function button(label,act,cls='secondary',value=''){
  const current=cls.includes('navbtn active')?' aria-current="page"':'';
@@ -58,8 +58,8 @@ function table(headers,rows,empty){return '<div class="scroll"><table><thead><tr
 function plantSelect(){return '<label>Plant<select id="plant-select">'+plants(plant)+'</select></label>'}
 function nav(){
  const m=session.member;
- const pages=session.manager?['Admin overview','Plants','Users & workers','Departments & HODs','Approvals','Pass register',...(session.superadmin?['Deleted passes']:[]),...(loginInfo.hrms?['HRMS integration']:[])]:
-   m?['Overview','Register',...(m.role==='HOD'?['Approvals','My requests']:[...(m.role==='Gate'?['Gate desk']:[]),...(passes.some(p=>p.canDecide)?['Approvals']:[])])]:[];
+ const pages=session.manager?['Admin overview','Plants',...(session.rootAdmin?['Gate logins']:[]),'Users & workers','Departments & HODs','Approvals','Pass register',...(session.superadmin?['Deleted passes']:[]),...(loginInfo.hrms?['HRMS integration']:[])]:
+   m?.sharedGate?['Gate desk','Register']:m?['Overview','Register',...(m.role==='HOD'?['Approvals','My requests']:[...(m.role==='Gate'?['Gate desk']:[]),...(passes.some(p=>p.canDecide)?['Approvals']:[])])]:[];
  if(!pages.includes(page))page=pages[0]||'';
  $('mobile-nav').innerHTML=opts(pages.map(k=>[k,k]),page);
  $('mobile-nav').hidden=!pages.length;
@@ -68,7 +68,7 @@ function nav(){
  $('org').textContent=session.manager?'Administration':m?plantName(m.plant):'Plant operations';
  $('account').innerHTML='<div class="profile"><span class="avatar">'+esc((m?.name||'Admin').split(/\s+/).slice(0,2).map(word=>word[0]).join('').toUpperCase())+'</span><strong>'+esc(m?.name||(session.manager?'Administrator':'Site account'))+'</strong><small>'
    +esc(m?roleName(m)+' · '+m.department:session.manager?'All plants':'Awaiting assignment')+'</small></div><small>'+esc(session.email)+'</small>'
-   +(loginInfo.local&&!session.manager?button('Change password','password','account-action'):'')
+   +(loginInfo.local&&!session.manager&&!m?.sharedGate?button('Change password','password','account-action'):'')
    +button(loginInfo.local?'Sign out':'Back to login','back-login','account-action')
    +(loginInfo.local?'':'<a target="_top" href="/signout-with-chatgpt?return_to=%2F">Sign out</a>');
 }
@@ -117,6 +117,7 @@ function render(){
    if(page==='Admin overview')return adminDashboard();
    if(page==='Users & workers')return renderAdmin();
    if(page==='Departments & HODs')return renderDepartments();
+   if(page==='Gate logins'&&session.rootAdmin)return renderGateLogins();
    if(page==='Plants')return renderPlants();
  }
  if(!session.member&&!session.manager){
@@ -133,7 +134,7 @@ function render(){
  const multi=session.manager||(page==='Register'&&m.readPlants?.length);
  const registerPlants=session.plants.filter(p=>session.manager||p.id===m.plant||m.readPlants?.includes(p.id)||passes.some(v=>v.plant===p.id));
  const paused=session.member&&!plantActive(m.plant)?'<p class="plant-warning">This plant is disabled. Gate staff can still record returns.</p>':'';
- $('workspace').innerHTML=paused+summary+'<section class="panel"><div class="panel-head"><div><h2>'+(page==='Approvals'?(session.manager?'All plant approvals':'Approval queue'):page==='Gate desk'?'Gate movements':'Pass register')+'</h2><p>'+esc(session.manager?'Employee, approval and movement history':m.readPlants?.length&&page==='Register'?'Your passes and read-only plant records':isGate?'Passes at '+plantName(m.plant):isHead?page==='My requests'?'Passes you submitted for yourself or an employee':'Your requests and passes assigned to you':m.coordinator?'Your passes and requests you submitted for workers':'Your requests and movement history')+'</p></div>'+button('Export XLSX','export')+'</div><div class="filters">'+(multi?'<select id="register-plant" aria-label="Filter by plant"><option value="">All plants</option>'+opts(registerPlants.map(p=>[p.id,plantLabel(p)]),adminFilter)+'</select>':'')+'<div class="lookup">'+icon('search')+'<input class="search" id="search" type="search" value="'+esc(search)+'" aria-label="Search passes" placeholder="Search employee or pass ID"></div><select id="status" aria-label="Filter by status">'+opts([['','All statuses'],...states.map(s=>[s,s])],status)+'</select></div>'+
+ $('workspace').innerHTML=paused+summary+'<section class="panel"><div class="panel-head"><div><h2>'+(page==='Approvals'?(session.manager?'All plant approvals':'Approval queue'):page==='Gate desk'?'Gate movements':'Pass register')+'</h2><p>'+esc(session.manager?'Employee, approval and movement history':m.readPlants?.length&&page==='Register'?'Your passes and read-only plant records':isGate?'Passes at '+plantName(m.plant):isHead?page==='My requests'?'Passes you submitted for yourself or an employee':'Your requests and passes assigned to you':m.coordinator?'Your passes and requests you submitted for workers':'Your requests and movement history')+'</p></div>'+(m.sharedGate?'':button('Export XLSX','export'))+'</div><div class="filters">'+(multi?'<select id="register-plant" aria-label="Filter by plant"><option value="">All plants</option>'+opts(registerPlants.map(p=>[p.id,plantLabel(p)]),adminFilter)+'</select>':'')+'<div class="lookup">'+icon('search')+'<input class="search" id="search" type="search" value="'+esc(search)+'" aria-label="Search passes" placeholder="Search employee or pass ID"></div><select id="status" aria-label="Filter by status">'+opts([['','All statuses'],...states.map(s=>[s,s])],status)+'</select></div>'+
    '<div class="filters period"><label>From date<input type="date" id="date-from" value="'+dateFrom+'"></label>'+
    '<label>To date<input type="date" id="date-to" value="'+dateTo+'"></label>'+button('Clear filters','reset-register','rowlink')+
    '<span id="date-warning" role="alert"></span></div><div id="pass-results"></div></section>';
@@ -156,7 +157,8 @@ function renderPassResults(){
  const isHead=session.member?.role==='HOD';
  const filtered=filteredPasses();
  $('date-warning').textContent=dateFrom&&dateTo&&dateFrom>dateTo?'From date must be on or before To date.':'';
- document.querySelector('[data-act="export"]').disabled=!filtered.length;
+ const exportButton=document.querySelector('[data-act="export"]');
+ if(exportButton)exportButton.disabled=!filtered.length;
  const rows=filtered.map(p=>'<tr><td><strong>'+esc(p.name)+'</strong><small class="sub">'+esc(p.employee_code)+' · '+esc(p.department)+(session.manager||isHead||p.readOnly?' · '+esc(plantName(p.plant)):'')+'</small>'+(p.delegated?'<small class="sub">Submitted by '+esc(p.history[0].actor)+'</small>':'')+'</td><td class="id">'+passId(p)+'<small class="sub">'+esc(p.pass_date)+'</small></td><td>'+badge(p.status)+(p.readOnly?'<small class="sub">Read only</small>':'')+progressText(p)+'</td><td>'+when(p.due)+(p.status==='Out'&&p.due<Date.now()?'<small class="sub overdue">Overdue</small>':'')+'</td><td>'+button('View','detail','rowlink',p.id)+'</td></tr>');
  $('pass-results').innerHTML=table(['Employee','Pass ID / date','Status','Expected return','Details'],rows,'No passes match this view.')+'<div class="foot"><span>'+filtered.length+(filtered.length===1?' pass':' passes')+'</span><span>Plant time (IST)</span></div>';
 }
@@ -312,6 +314,7 @@ function detail(id){
  if(role==='Gate'&&!p.paused&&p.status==='Approved'&&p.pass_date===today())actions=button('Record exit','exit','primary');
  if(role==='Gate'&&p.status==='Out')actions=button('Record return','return','primary');
  if(session.superadmin){
+   if(session.rootAdmin&&!p.paused&&p.stage==='authorization'&&p.status==='Pending'&&p.pass_date>=today())actions+=button('Authorize pass','super-authorize','primary');
    if(!p.paused&&p.stage!=='authorization'&&p.status==='Pending'&&p.pass_date>=today())actions+=button('Approve for all HODs','super-approve','primary');
    if(!p.paused&&p.status==='Approved'&&p.pass_date===today())actions+=button('Gate OUT','super-exit','primary');
    if(p.status==='Out')actions+=button('Gate IN','super-return','primary');
@@ -357,6 +360,19 @@ document.addEventListener('click',e=>{
  }
  if(a==='plant-add')modal('Add plant',form('plant-create',input('Plant name','name','','text','maxlength="70"')+'<p class="small-note">The next CH code will be assigned automatically.</p>','Save plant'));
  if(a==='plant-toggle')togglePlant(v);
+ if((a==='gate-account'||a==='gate-disable')&&session.rootAdmin){
+   const site=session.plants.find(p=>p.id===Number(v));
+   if(!site?.enabled)return;
+   const disable=a==='gate-disable',action=disable?'disable':site.gateEnabled?'reset':'issue';
+   const label=disable?'Disable gate login':site.gateEnabled?'Reset gate password':'Generate password';
+   modal('Gate login · '+site.code,form('gate-account',
+     '<p><strong>admin_'+esc(site.code.toLowerCase())+'</strong> · '+esc(site.name)+'</p>'+
+     '<p>Use the staff sign-in page. This account can view passes and record exits and returns at this plant only.</p>'+
+     (site.gateEnabled?'<p>Continuing signs out all devices using this gate login.</p>':'')+
+     (disable?'<p>History is retained. Generate a new password to enable this login again.</p>':'<p>The new password will be shown once.</p>')+
+     '<input type="hidden" name="plant" value="'+site.id+'"><input type="hidden" name="action" value="'+action+'">',
+     label,site.gateEnabled&&!disable?button('Disable login','gate-disable','secondary',site.id):''));
+ }
  if(a==='plant-approvals'){
    modal('Plant approvals',form('plant-rules','<p>'+esc(plantName(v))+'</p><input type="hidden" name="plant" value="'+Number(v)+'">'+authorizationEditor('fallback:'+v,'',true)+authorizationEditor('plant:'+v),'Save approvals'));
  }
@@ -408,14 +424,15 @@ document.addEventListener('click',e=>{
    modal('Restore pass?',form('super-action','<p>'+esc(passId(p))+' · '+esc(p.name)+' · '+esc(p.employee_code)+'</p><p>Restore as <strong>'+esc(previous)+'</strong> in '+esc(plantName(p.plant))+'?</p>'+
      input('Reason for restoration','reason','','text','maxlength="250"')+'<input type="hidden" name="action" value="restore"><input type="hidden" name="status" value="Deleted">','Restore pass'));
  }
- if(['super-approve','super-delete','super-exit','super-return'].includes(a)&&session.superadmin){
+ if(['super-approve','super-authorize','super-delete','super-exit','super-return'].includes(a)&&session.superadmin){
    const action=a.slice(6),p=passes.find(x=>x.id===selected);
-   const label={approve:'Approve for all HODs',exit:'Gate OUT',return:'Gate IN',delete:'Delete pass'}[action];
+   const label={authorize:'Authorize pass',approve:'Approve for all HODs',exit:'Gate OUT',return:'Gate IN',delete:'Delete pass'}[action];
    if(!label||!p)return;
    const message=action==='delete'?'This hides the pass from registers and exports. Its history stays in the database.'+(p.status==='Out'?' This employee is still marked out. Deleting the pass will remove the open exit.':''):
+     action==='authorize'?'This completes all remaining authorization steps under cslsuperadmin.':
      action==='approve'?p.requiresAuthorization?'This completes the HOD stage only. Authorization is still required.':'This completes the HOD stage under your Superadmin account.':'This records the current time.';
    modal(label,form('super-action','<p><strong>'+esc(passId(p))+' · '+esc(p.name)+'</strong><br>'+esc(p.employee_code)+' · '+esc(plantName(p.plant))+'</p><p>'+message+'</p>'+
-     (['approve','delete'].includes(action)?input('Reason','reason','','text','maxlength="250"'):'')+
+     (['approve','authorize','delete'].includes(action)?input('Reason','reason','','text','maxlength="250"'):'')+
      '<input type="hidden" name="action" value="'+action+'"><input type="hidden" name="status" value="'+esc(p.status)+'">',label));
  }
  if(a==='print')printPass(selected);
@@ -484,6 +501,12 @@ document.addEventListener('submit',e=>{e.preventDefault();const formData=new For
  if(['assignment','worker','department-form'].includes(e.target.id))data.approvers=formData.getAll('approver');
  try{readApprovalEditors(e.target,data)}catch(error){$('error').textContent=error.message;return}
  switch(e.target.id){
+ case 'gate-account':
+   save('manage/gate-account',{...data,plant:Number(data.plant)},({code,password})=>{
+     if(!password){$('dialog').close();notice(code+' disabled');return}
+     modal('Gate login ready','<p>Staff sign-in · <strong>'+esc(code)+'</strong></p><p>Copy this password now and share it privately with the gate team. It is shown only once.</p><code id="gate-secret">'+esc(password)+'</code><div class="actions">'+button('Done','close','primary')+'</div>');
+     $('dialog').addEventListener('close',()=>{$('gate-secret')?.remove()},{once:true});
+   },true);break;
  case 'plant-rules':save('manage/authorization',data,()=>{$('dialog').close();notice('Plant approvals saved')});break;
  case 'plant-create':save('manage/plant',{...data,create:true},r=>{plant=r.plant;$('dialog').close();notice('Plant added')});break;
  case 'plant-toggle':save('manage/plant-status',{plant:data.plant,enabled:data.enabled==='true'},()=>{$('dialog').close();notice('Plant status updated')});break;

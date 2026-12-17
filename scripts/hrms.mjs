@@ -265,7 +265,7 @@ export function createHrms(sql,{forgetSessions,connector=sqlServer,targets=()=>[
         account:r.email,before:scope(byEmail.get(r.email)),after:scope({...r.profile,hr_manager:r.boss,hr_active:r.active})
       }));
       if(result.some(r=>r.action==='disabled'))
-        await db.prepare("DELETE FROM admin_access WHERE owner_id IN (SELECT 'grant:' || email FROM members WHERE enabled=0)").run();
+        await db.prepare("UPDATE admin_access SET enabled=0 WHERE enabled=1 AND owner_id IN (SELECT 'grant:' || email FROM members WHERE enabled=0)").run();
       if(changes.length)await event(db,now,actor,'hrms.access',changes);
       if(source==='Setup')await event(db,now,actor,'hrms.configuration',{...target(connection),view:connection.view.id});
       await log(source,actor,'Success',summary,plan.warnings,db);

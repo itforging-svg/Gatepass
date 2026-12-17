@@ -19,6 +19,6 @@ BEGIN
  UPDATE dbo.members SET plant=11 OUTPUT 'members',deleted.email,deleted.plant,NULL INTO dbo.forging_merge_backup WHERE plant=18;
  UPDATE dbo.passes SET plant=11 OUTPUT 'passes',deleted.id,deleted.plant,NULL INTO dbo.forging_merge_backup WHERE plant=18;
  UPDATE dbo.staff_imports SET plant=11 OUTPUT 'staff_imports',deleted.id,deleted.plant,NULL INTO dbo.forging_merge_backup WHERE plant=18;
- DELETE FROM dbo.plant_names OUTPUT 'plant_names',deleted.enabled,deleted.plant,deleted.name INTO dbo.forging_merge_backup WHERE plant=18;
+ UPDATE dbo.plant_names SET enabled=0 OUTPUT 'plant_names',deleted.enabled,deleted.plant,deleted.name INTO dbo.forging_merge_backup WHERE plant=18;
 END;
 COMMIT;

@@ -35,7 +35,7 @@ export function createIdentity(sql,{origin,policy,secret,now=Date.now}){
   const minutes=policy()?.idleMinutes;
   const idleLimit=Number.isInteger(minutes)&&minutes>=1&&minutes<=60?minutes*60_000:idleMs;
   const grantQuery=`SELECT m.email,m.employee_code,g.salt,g.verifier FROM hrms_members m
-    JOIN admin_access g ON g.owner_id='grant:' || m.email
+    JOIN admin_access g ON g.enabled=1 AND g.owner_id='grant:' || m.email
     WHERE m.enabled=1 AND COALESCE(m.hr_active,1)=1 AND m.email LIKE '%@%' AND `;
   async function superadmin(data,previous){
     const code=typeof data?.code==='string'?data.code.trim().toUpperCase():'';
@@ -50,6 +50,29 @@ export function createIdentity(sql,{origin,policy,secret,now=Date.now}){
     attempts.delete('admin:'+code);
     return issue({email:root?'local:cslsuperadmin':'grant:'+user.email,mode:'admin',localVersion:digest(saved)},previous);
   }
+  const gateCode=plant=>'admin_ch'+String(plant).padStart(2,'0');
+  const gateCredential=plant=>sql.prepare('SELECT g.password_hash FROM gate_accounts g JOIN plant_names p ON p.plant=g.plant WHERE g.plant=? AND g.enabled=1 AND p.enabled=1').get(plant);
+  async function manageGate(principal,data){
+    if(!principal.superadmin||principal.email!=='local:cslsuperadmin')deny(403);
+    const {plant,action}=data||{};
+    if(!Number.isSafeInteger(plant)||plant<1||!['issue','reset','disable'].includes(action))deny(400);
+    const code=gateCode(plant);
+    const password=action==='disable'?null:randomBytes(18).toString('base64url');
+    const hash=password?await passwordHash(password):null;
+    await sql.transaction(async db=>{
+      const site=await db.prepare('SELECT enabled FROM plant_names WHERE plant=?').get(plant);
+      if(!site?.enabled)deny(400);
+      await db.prepare('INSERT INTO gate_accounts(plant) VALUES(?) ON CONFLICT(plant) DO NOTHING').run(plant);
+      const result=password?
+        await db.prepare('UPDATE gate_accounts SET password_hash=?,enabled=1 WHERE plant=? AND enabled=?').run(hash,plant,action==='issue'?0:1):
+        await db.prepare('UPDATE gate_accounts SET enabled=0 WHERE plant=? AND enabled=1').run(plant);
+      if(!result.changes)deny(409);
+      await db.prepare('INSERT INTO security_events(at,actor,action,target,details) VALUES(?,?,?,?,?)')
+        .run(now(),principal.email,'gate.'+action,code,JSON.stringify({plant}));
+    });
+    forgetSessions(code);
+    return password?{code,password}:{code};
+  }
   async function manageGrant(principal,data){
     if(!principal.superadmin||principal.email!=='local:cslsuperadmin')deny(403);
     const {email,code,action}=data||{};
@@ -62,10 +85,10 @@ export function createIdentity(sql,{origin,policy,secret,now=Date.now}){
       const person=await db.prepare('SELECT email,enabled,hr_active FROM hrms_members WHERE email=? AND employee_code=?').get(email,code);
       if(!person||person.email!==email)deny(400);
       if(password){
-        if(!person.enabled||person.hr_active===0||await db.prepare('SELECT owner_id FROM admin_access WHERE owner_id=?').get(key))deny(400);
-        await db.prepare('INSERT INTO admin_access(owner_id,salt,verifier) VALUES(?,?,?)').run(key,salt,verifier);
+        if(!person.enabled||person.hr_active===0||await db.prepare('SELECT owner_id FROM admin_access WHERE enabled=1 AND owner_id=?').get(key))deny(400);
+        await db.prepare('INSERT INTO admin_access(owner_id,salt,verifier) VALUES(?,?,?) ON CONFLICT(owner_id) DO UPDATE SET salt=excluded.salt,verifier=excluded.verifier,enabled=1').run(key,salt,verifier);
       }else{
-        const removed=await db.prepare('DELETE FROM admin_access WHERE owner_id=?').run(key);
+        const removed=await db.prepare('UPDATE admin_access SET enabled=0 WHERE enabled=1 AND owner_id=?').run(key);
         if(!removed.changes)deny(400);
       }
       await db.prepare('INSERT INTO security_events(at,actor,action,target,details) VALUES(?,?,?,?,?)')
@@ -119,6 +142,9 @@ export function createIdentity(sql,{origin,policy,secret,now=Date.now}){
       if(current.tenant!==config.tenant||current.client!==config.client||current.context!==config.context||
         !Array.isArray(config.admins)||!config.admins.includes(current.oid))expire();
       correct=Array.isArray(config.correctors)&&config.correctors.includes(current.oid);
+    }else if(current.gatePlant){
+      const row=await gateCredential(current.gatePlant);
+      if(!row?.password_hash||digest(row.password_hash)!==current.version)expire();
     }else{
       const row=await sql.prepare('SELECT password_hash FROM hrms_members WHERE enabled=1 AND COALESCE(hr_active,1)=1 AND email=?').get(current.email);
       const credential=row?.password_hash===null?policy().starter:row?.password_hash;
@@ -126,7 +152,7 @@ export function createIdentity(sql,{origin,policy,secret,now=Date.now}){
     }
     if(sessions.get(key)!==current||current.expires<=now()||current.idle<=now())expire();
     if(active)current.idle=now()+idleLimit;
-    return {email:current.email,mode,correct,superadmin:mode==='admin'&&!!current.localVersion,expires:Math.min(current.expires,current.idle)};
+    return {email:current.email,...(current.gatePlant?{gatePlant:current.gatePlant}:{}),mode,correct,superadmin:mode==='admin'&&!!current.localVersion,expires:Math.min(current.expires,current.idle)};
   }
   // Recheck the HttpOnly session without counting navigation as user activity.
   async function resumeMode(raw){
@@ -145,6 +171,14 @@ export function createIdentity(sql,{origin,policy,secret,now=Date.now}){
     throttle('staff:'+code,6);
     const password=data.password;
     if(typeof password!=='string'||password.trim().length<6||password.length>128)deny();
+    if(/^ADMIN_CH[0-9]+$/.test(code)){
+      const plant=Number(code.slice(8));
+      if(!Number.isSafeInteger(plant)||plant<1||plant>2147483647||gateCode(plant)!==code.toLowerCase()||data.activation!==undefined)deny();
+      const row=await gateCredential(plant);
+      if(!await matches(password,row?.password_hash))deny();
+      attempts.delete('staff:'+code);
+      return issue({email:gateCode(plant),gatePlant:plant,mode:'staff',version:digest(row.password_hash)},previous);
+    }
     const rows=await sql.prepare("SELECT email,password_hash FROM hrms_members WHERE employee_code=? COLLATE NOCASE AND enabled=1 AND COALESCE(hr_active,1)=1 AND email LIKE '%@%'").all(code);
     const row=rows.length===1?rows[0]:null;
     const saved=row?.password_hash||'';
@@ -173,7 +207,8 @@ export function createIdentity(sql,{origin,policy,secret,now=Date.now}){
     return version;
   }
   async function changePassword(raw,data){
-    const {email}=await authenticate(raw,'staff');
+    const {email,gatePlant}=await authenticate(raw,'staff');
+    if(gatePlant)deny(403);
     throttle('password:'+email,6);
     const {password,newPassword}=data||{};
     if(typeof password!=='string'||password.length>128||typeof newPassword!=='string'||
@@ -219,5 +254,5 @@ export function createIdentity(sql,{origin,policy,secret,now=Date.now}){
     if(!(claims?.exp*1000>now()))deny();
     return issue(adminIdentity(claims,policy()),previous,claims.exp*1000);
   }
-  return {idleLimit,resumeMode,staff,superadmin,manageGrant,changePassword,logout,authenticate,forgetSessions,begin,finish,prune};
+  return {idleLimit,resumeMode,staff,superadmin,manageGrant,manageGate,changePassword,logout,authenticate,forgetSessions,begin,finish,prune};
 }

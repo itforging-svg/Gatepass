@@ -20,7 +20,7 @@ try {
         Copy-Item -LiteralPath (Join-Path 'deploy' $name) -Destination $target
     }
     foreach ($name in @('package.json','package-lock.json','dist/server/index.js','scripts/identity.mjs','scripts/server.mjs',
-        'scripts/set-access.mjs','scripts/intranet.mjs','scripts/gatepass-db.mjs','scripts/security-upgrade.sql','scripts/authorization-upgrade.sql','scripts/hrms-active.sql',
+        'scripts/set-access.mjs','scripts/intranet.mjs','scripts/gatepass-db.mjs','scripts/security-upgrade.sql','scripts/authorization-upgrade.sql','scripts/gate-access-upgrade.sql','scripts/hrms-active.sql',
         'scripts/hrms-sql.ps1','scripts/hrms.mjs','scripts/save-gatepass-password.ps1')) {
         $target=Join-Path $dst $name
         [void][IO.Directory]::CreateDirectory((Split-Path -Parent $target))

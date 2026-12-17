@@ -1,5 +1,6 @@
 CREATE TABLE dbo.plant_names(plant int PRIMARY KEY CHECK(plant>0),name nvarchar(256) NOT NULL,enabled int NOT NULL DEFAULT 1);
-CREATE TABLE dbo.admin_access(owner_id nvarchar(300) PRIMARY KEY,salt nvarchar(128) NOT NULL,verifier nvarchar(256) NOT NULL);
+CREATE TABLE dbo.gate_accounts(plant int PRIMARY KEY REFERENCES dbo.plant_names(plant),password_hash nvarchar(200) NULL,enabled int NOT NULL DEFAULT 0);
+CREATE TABLE dbo.admin_access(enabled int NOT NULL DEFAULT 1,owner_id nvarchar(300) PRIMARY KEY,salt nvarchar(128) NOT NULL,verifier nvarchar(256) NOT NULL);
 CREATE TABLE dbo.members(email nvarchar(300) PRIMARY KEY,uid nvarchar(300) NULL,name nvarchar(200) NOT NULL,
  employee_code nvarchar(80) NOT NULL,plant int NOT NULL REFERENCES dbo.plant_names(plant),department nvarchar(120) NOT NULL,
  role nvarchar(20) NOT NULL CHECK(role IN ('Employee','HOD','Gate')),enabled int NOT NULL DEFAULT 1,
@@ -42,7 +43,7 @@ FROM members m LEFT JOIN hrms_links h ON h.email=m.email;
 
 GO
 
-CREATE TABLE dbo.authorization_rules(scope_key nvarchar(320) PRIMARY KEY,rule_json nvarchar(max) NOT NULL CHECK(ISJSON(rule_json)=1));
+CREATE TABLE dbo.authorization_rules(enabled int NOT NULL DEFAULT 1,scope_key nvarchar(320) PRIMARY KEY,rule_json nvarchar(max) NOT NULL CHECK(ISJSON(rule_json)=1));
 GO
 CREATE VIEW staff_routes AS
 SELECT m.email, m.uid, m.person_id, m.employee_code, m.name, m.plant, m.department, m.role, m.shop_floor,
@@ -59,7 +60,7 @@ SELECT m.email, m.uid, m.person_id, m.employee_code, m.name, m.plant, m.departme
   ) AS route
 FROM members m
 LEFT JOIN hrms_links h ON h.email=m.email
-LEFT JOIN authorization_rules fallback ON fallback.scope_key='fallback:' + CONVERT(nvarchar(12),m.plant)
+LEFT JOIN authorization_rules fallback ON fallback.enabled=1 AND fallback.scope_key='fallback:' + CONVERT(nvarchar(12),m.plant)
 LEFT JOIN departments d ON d.plant=m.plant AND d.name=m.department
 WHERE m.enabled=1;
 
@@ -82,8 +83,8 @@ FROM passes p
 LEFT JOIN members m ON COALESCE(m.person_id,m.uid,'roster:' + m.email)=p.uid
   AND m.plant=p.plant AND m.department=p.department
 LEFT JOIN hrms_links h ON h.email=m.email
-LEFT JOIN authorization_rules personal ON personal.scope_key='employee:' + m.email
-LEFT JOIN authorization_rules dept ON dept.scope_key='department:' + CONVERT(nvarchar(12),p.plant) + ':' + LOWER(p.department)
-LEFT JOIN authorization_rules site ON site.scope_key='plant:' + CONVERT(nvarchar(12),p.plant)
-LEFT JOIN authorization_rules fallback ON fallback.scope_key='fallback:' + CONVERT(nvarchar(12),p.plant)
+LEFT JOIN authorization_rules personal ON personal.enabled=1 AND personal.scope_key='employee:' + m.email
+LEFT JOIN authorization_rules dept ON dept.enabled=1 AND dept.scope_key='department:' + CONVERT(nvarchar(12),p.plant) + ':' + LOWER(p.department)
+LEFT JOIN authorization_rules site ON site.enabled=1 AND site.scope_key='plant:' + CONVERT(nvarchar(12),p.plant)
+LEFT JOIN authorization_rules fallback ON fallback.enabled=1 AND fallback.scope_key='fallback:' + CONVERT(nvarchar(12),p.plant)
 LEFT JOIN departments d ON d.plant=p.plant AND d.name=p.department;

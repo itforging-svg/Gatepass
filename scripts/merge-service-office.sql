@@ -26,7 +26,7 @@ BEGIN TRY
  OUTPUT 'member',deleted.email,deleted.plant,inserted.plant,NULL,deleted.enabled INTO dbo.service_office_merge_backup
  FROM dbo.members m JOIN @moves x ON m.plant=x.src;
  IF @@ROWCOUNT<>89 THROW 51004,'Unexpected assignment count.',1;
- DELETE p OUTPUT 'plant',deleted.plant,deleted.plant,x.dest,deleted.name,deleted.enabled INTO dbo.service_office_merge_backup
+ UPDATE p SET enabled=0 OUTPUT 'plant',deleted.plant,deleted.plant,x.dest,deleted.name,deleted.enabled INTO dbo.service_office_merge_backup
  FROM dbo.plant_names p JOIN @moves x ON p.plant=x.src;
  IF @@ROWCOUNT<>4 THROW 51005,'Unexpected plant count.',1;
  INSERT dbo.security_events(at,actor,action,target,details)

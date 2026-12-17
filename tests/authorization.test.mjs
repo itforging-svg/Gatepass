@@ -69,7 +69,7 @@ test('Reporting manager before department, ordered employee authorization, inher
  assert.equal((await f.find('EMP',last.id)).status,'Approved');
 });
 
-test('Superadmin covers HOD only, disabled authorizers cannot act, unassigned staff get no access',async t=>{
+test('Superadmin HOD approval remains a separate step, disabled authorizers cannot act, unassigned staff get no access',async t=>{
  const f=await setup(t);
  const {id}=await f.request('EMP');
  await f.call('superadmin','manage/super-pass',{id,status:'Pending',action:'approve',reason:'Covering HOD'});

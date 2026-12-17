@@ -103,6 +103,7 @@ test('Multiple named grants keep staff credentials separate and respect revocati
     accounts.push({session,data});
   }
   await auth.manageGrant(root,{...accounts[0].data,action:'revoke'});
+  assert.equal(f.db.prepare('SELECT enabled FROM admin_access WHERE owner_id=?').get('grant:'+accounts[0].data.email).enabled,0);
   await assert.rejects(auth.authenticate(accounts[0].session,'admin'),{status:401});
   clock+=119999;
   assert.ok(await auth.authenticate(accounts[1].session,'admin'));

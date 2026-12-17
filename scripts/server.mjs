@@ -80,9 +80,10 @@ export function createGatepass(sql,{origin,port=8174,settings=policy,secret=proc
         principal=await auth.authenticate(previous,mode,path==='/api/activity'&&!get);
         res.setHeader('X-Session-Until',String(principal.expires));
         res.setHeader('X-Session-Remaining',String(Math.max(1,principal.expires-now())));
-        if(!get&&path==='/api/manage/superadmin'){
+        if(!get&&['/api/manage/superadmin','/api/manage/gate-account'].includes(path)){
           let data;
           try{data=JSON.parse(body.toString())}catch{return reply(400,{error:'Invalid request.'})}
+          if(path==='/api/manage/gate-account')return reply(200,await auth.manageGate(principal,data));
           return reply(200,await auth.manageGrant(principal,data));
         }
         if(!get&&path==='/api/activity')return reply(200,{});

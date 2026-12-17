@@ -2,13 +2,21 @@
 
 This release changes sign-in, activation, approvals and the database schema. Stage it with synthetic records before scheduling cutover. Keep the existing production instance unchanged until the checks below pass. The local development launcher uses an empty, temporary SQLite database and has no live SQL or HRMS connection.
 
+## Shared gate accounts
+
+Sign in as cslsuperadmin and open Gate logins from the sidebar or /admin?section=gate-logins. Choose Set up gate login on each active plant and generate its password. Copy it once and distribute privately. Gate login also lets you reset the password or disable the account. Both invalidate existing sessions. Disabling a plant blocks its shared login. Each plant has a separate salted scrypt verifier.
+
+Use the staff page with admin_ch11 for CH11, admin_ch12 for CH12 and the same pattern for other plants. Gate desk handles exits and returns. Register and print are restricted to the same plant. The timeline identifies the shared ID. Use named gate staff for individual accountability.
+
+Revoked grants, inherited overrides, disabled gate logins and merged plants are retained as inactive records. Re-enabling a credential issues a new password. Deleted passes retain their timeline and can be restored.
+
 ## Approval routing
 
-For an existing Gatepass database, apply scripts/authorization-upgrade.sql before starting the updated service. Use a transaction spanning its GO batches. This creates authorization_rules and replaces the two route views. Fresh databases use the updated schema. Review the plant settings on each installation. Live routing assignments are database records.
+For an existing Gatepass database, apply scripts/authorization-upgrade.sql followed by scripts/gate-access-upgrade.sql before starting the updated service. Use a transaction spanning its GO batches. This creates authorization_rules and replaces the two route views. Fresh databases use the updated schema. Review the plant settings on each installation. Live routing assignments are database records.
 
 HOD priority is individual order, active HRMS reporting manager, department order, then plant fallback. The authorization stage is independent, with employee settings overriding department settings and then plant settings. Inherit removes an override. Not required disables authorization at that scope. Configure these in Plants → Approvals, Departments & HODs → Assign HOD and Users & workers → Manage.
 
-Approval rules affect pending and new requests. HOD approval and authorization require separate decisions. A person assigned to both stages can act twice. Neither the requester nor the pass holder may approve their own pass. Superadmin can cover HOD decisions but cannot skip required authorization. An employee selected for authorization sees the assigned decision in Approvals without needing an HOD role.
+Approval rules affect pending and new requests. HOD approval and authorization require separate decisions. A person assigned to both stages can act twice. Neither the requester nor the pass holder may approve their own pass. Superadmin can cover HOD decisions. Only cslsuperadmin may then authorize on behalf of all remaining authorizers with a separate reason. An employee selected for authorization sees the assigned decision in Approvals without needing an HOD role.
 
 ## Operator access and recovery
 

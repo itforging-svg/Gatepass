@@ -9,7 +9,7 @@ if(!config.superadmin&&(!secret||!guid.test(config.tenant)||!guid.test(config.cl
   !Array.isArray(config.admins)||!config.admins.length||!config.admins.every(id=>guid.test(id))))
   throw Error('Configure GatePass administrator sign-in before starting.');
 const sql=database(await connect());
-await sql.prepare('SELECT COUNT(*) AS n FROM security_events WHERE 1=0').get();
+await sql.prepare('SELECT COUNT(*) AS n FROM security_events CROSS JOIN gate_accounts WHERE 1=0').get();
 const origin='https://gatepass.csl.com';
 createGatepass(sql,{origin,secret,schedule:process.env.GATEPASS_SCHEDULER==='1'})
   .listen(8174,'127.0.0.1',()=>console.log('GatePass intranet ready.'));

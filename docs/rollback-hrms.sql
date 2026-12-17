@@ -22,8 +22,8 @@ FROM passes p
 LEFT JOIN members m ON COALESCE(m.person_id,m.uid,'roster:' || m.email)=p.uid
   AND m.plant=p.plant AND m.department=p.department
 LEFT JOIN departments d ON d.plant=p.plant AND d.name=p.department;
-DROP TABLE hrms_links;
-DROP TABLE hrms_config;
-DROP TABLE hrms_runs;
-DELETE FROM applied_migrations WHERE name='0009_hrms.sql';
+ALTER TABLE hrms_links RENAME TO archived_hrms_links;
+ALTER TABLE hrms_config RENAME TO archived_hrms_config;
+ALTER TABLE hrms_runs RENAME TO archived_hrms_runs;
+UPDATE applied_migrations SET name='archived_0009_hrms.sql' WHERE name='0009_hrms.sql';
 COMMIT;
