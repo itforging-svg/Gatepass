@@ -105,6 +105,11 @@ async function refresh(soft=false){
 }
 function render(){
  if(!session)return;
+ if(loginInfo?.local){
+   const previous=history.state?.gatepass;
+   if(previous?.page!==page||previous?.mode!==workspaceMode||previous?.plant!==plant)
+     history.replaceState({gatepass:{mode:workspaceMode,page,plant}},'');
+ }
  if(session.manager){
    if(page==='HRMS integration'&&loginInfo.local)return renderHrms();
    if(page==='Deleted passes'&&session.superadmin)return renderDeleted();
@@ -505,7 +510,7 @@ let adminFilter=0,dateFrom='',dateTo='',departmentSearch='';
 function resetRegister(){adminFilter=0;dateFrom=dateTo=status=search=''}
 const activationLink=location.pathname==='/login'&&location.search==='?activate=1';
 if(activationLink)history.replaceState(null,'','/login');
-loginPage(location.pathname==='/admin'?'admin':activationLink?'activate':'staff');
+loginPage(location.pathname==='/admin'?'admin':activationLink?'activate':'staff','',true);
 let syncing=false;
 async function softRefresh(){
  if(syncing||!session||submitting||document.hidden||$('dialog').open||page==='HRMS integration'||lockIfIdle())return;

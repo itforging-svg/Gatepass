@@ -128,6 +128,16 @@ export function createIdentity(sql,{origin,policy,secret,now=Date.now}){
     if(active)current.idle=now()+idleLimit;
     return {email:current.email,mode,correct,superadmin:mode==='admin'&&!!current.localVersion,expires:Math.min(current.expires,current.idle)};
   }
+  // Recheck the HttpOnly session without counting navigation as user activity.
+  async function resumeMode(raw){
+    const mode=raw&&sessions.get(digest(raw))?.mode;
+    if(!mode)return null;
+    try{return (await authenticate(raw,mode)).mode}
+    catch(error){
+      if(error.status===401)return null;
+      throw error;
+    }
+  }
   async function staff(data,previous){
     const code=typeof data?.code==='string'?data.code.trim().toUpperCase():'';
     if(!code||code.length>40)deny();
@@ -209,5 +219,5 @@ export function createIdentity(sql,{origin,policy,secret,now=Date.now}){
     if(!(claims?.exp*1000>now()))deny();
     return issue(adminIdentity(claims,policy()),previous,claims.exp*1000);
   }
-  return {idleLimit,staff,superadmin,manageGrant,changePassword,logout,authenticate,forgetSessions,begin,finish,prune};
+  return {idleLimit,resumeMode,staff,superadmin,manageGrant,changePassword,logout,authenticate,forgetSessions,begin,finish,prune};
 }

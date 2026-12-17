@@ -43,10 +43,12 @@ for(const event of ['pointerdown','keydown','wheel','touchstart']){
 window.addEventListener('focus',lockIfIdle);
 document.addEventListener('visibilitychange',lockIfIdle);
 window.addEventListener('pageshow',e=>{if(e.persisted)location.reload()});
-async function loginPage(tab='staff',warning=''){
+async function loginPage(tab='staff',warning='',startup=false){
+ const hint=startup?history.state?.gatepass:null;
+ if(!startup&&history.state?.gatepass)history.replaceState(null,'');
  const version=++authVersion;
  ++loadVersion;
- const signOut=workspaceMode&&loginInfo?.local;
+ const signOut=workspaceMode&&loginInfo?.local&&!warning;
  clearTimeout(lockTimer);
  deadline=lastActivity=0;
  clearTimeout(toastTimer);
@@ -66,13 +68,22 @@ async function loginPage(tab='staff',warning=''){
    const info=await api('login');
    if(version!==authVersion)return;
    loginInfo=info;
-   if(location.hash==='#signed-in'&&tab==='admin'&&info.local){
+   const callback=location.hash==='#signed-in'&&tab==='admin';
+   if(callback||location.hash==='#unavailable'){
      history.replaceState(null,'',location.pathname);
-     return enterWorkspace('admin');
+     if(!callback||info.resumeMode!=='admin')warning='Company sign-in failed. Check your administrator assignment and MFA with IT.';
    }
-   if(location.hash==='#unavailable'){
-     history.replaceState(null,'',location.pathname);
-     warning='Company sign-in failed. Check your administrator assignment and MFA with IT.';
+   // Browser history is optional. Only the server can select an authenticated mode.
+   if(startup&&info.local&&tab!=='activate'&&!warning){
+     const mode=info.resumeMode;
+     const reload=performance.getEntriesByType('navigation')[0]?.type==='reload';
+     if((mode==='admin'||mode==='staff')&&(reload||mode===tab||hint?.mode===mode)){
+       return enterWorkspace(mode,hint?.mode===mode?hint:null);
+     }
+     if(hint&&!mode){
+       history.replaceState(null,'');
+       warning='Session expired. Sign in again.';
+     }
    }
    showLogin(tab,warning);
  }catch(e){
@@ -130,11 +141,13 @@ async function signInAccount(node){
    node.elements.password.focus();
  }finally{submit.disabled=false}
 }
-async function enterWorkspace(mode){
- page='';status='';search='';selected=null;
+async function enterWorkspace(mode,resume=null){
+ page=resume?.page||'';
+ if(Number.isSafeInteger(resume?.plant))plant=resume.plant;
+ status='';search='';selected=null;
  if($('dialog').open)$('dialog').close();
  workspaceMode=mode;
- if(mode==='admin'&&loginInfo.local&&new URLSearchParams(location.search).get('section')==='hrms')page='HRMS integration';
+ if(!resume&&mode==='admin'&&loginInfo.local&&new URLSearchParams(location.search).get('section')==='hrms')page='HRMS integration';
  await refresh();
  if(!session||workspaceMode!==mode)return;
  $('login').hidden=true;

@@ -28,10 +28,17 @@ try{
  await page.locator('#superadmin-login [name=code]').fill('cslsuperadmin');
  await page.locator('#superadmin-login [name=password]').fill(password);
  await page.locator('#superadmin-login [type=submit]').click();
+ await page.locator('#navigation').getByText('Pass register',{exact:true}).click();
  await click('new');
  await page.locator('#super-request [name=employee]').fill('EXAMPLE01');
  await page.locator('#super-request textarea').fill('Sample pass for print review');
  await page.locator('#super-request [type=submit]').click();
+ await page.locator('[data-act=super-approve]').waitFor();
+ await page.reload();
+ await page.locator('#pass-results').getByText('Sample Employee',{exact:true}).waitFor();
+ assert.equal(f.db.prepare('SELECT count(*) n FROM passes').get().n,1);
+ await click('detail');
+ console.log('Reload after pass creation restored the admin register without resubmitting.');
  const perform=async action=>{
    await click('super-'+action);
    if(['approve','delete'].includes(action))await page.locator('#super-action [name=reason]').fill('Sample reason');

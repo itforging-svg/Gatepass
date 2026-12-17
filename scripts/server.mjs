@@ -58,7 +58,8 @@ export function createGatepass(sql,{origin,port=8174,settings=policy,secret=proc
       }
       const body=Buffer.concat(chunks);
       if(get&&path==='/api/login'){
-        return reply(200,{local:true,hrms:!!hrms,superadmin:!!settings().superadmin,starter:!!settings().starter,owner:!!(settings().admins?.length&&secret),idleMs:auth.idleLimit});
+        const resumeMode=await auth.resumeMode(previous);
+        return reply(200,{local:true,resumeMode,hrms:!!hrms,superadmin:!!settings().superadmin,starter:!!settings().starter,owner:!!(settings().admins?.length&&secret),idleMs:auth.idleLimit});
       }
       if(!get&&path==='/api/local/sign-out'){
         auth.logout(previous);

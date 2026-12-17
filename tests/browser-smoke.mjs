@@ -136,13 +136,19 @@ try{
  await page.locator('#staff-login').waitFor();
  assert.equal((await page.context().cookies()).filter(c=>c.name==='gatepass').length,0);
  assert.deepEqual(errors,[]);
- console.log('Sign-out cleared the browser session.');
+ await page.reload();
+ await page.locator('#staff-login').waitFor();
+ console.log('Sign-out cleared the browser session across reloads.');
  await page.locator('#staff-login [name=code]').fill(code);
  await page.locator('#staff-login [name=password]').fill(password);
  await page.locator('#staff-login [type=submit]').click();
  await page.locator('#navigation').getByText('Register',{exact:true}).waitFor();
- elapsed=16*60_000;
  await nav('Register');
+ elapsed=14*60_000;
+ await page.reload();
+ await page.locator('#title').getByText('Register',{exact:true}).waitFor();
+ elapsed=16*60_000;
+ await page.reload();
  await page.locator('#staff-login').waitFor();
  assert.equal(await page.locator('#workspace').innerText(),'');
  assert.equal(await page.locator('#current-name').innerText(),'');
@@ -158,6 +164,11 @@ try{
    await page.locator('#staff-login [type=submit]').click();
    await page.locator('[data-act=password]').waitFor();
    assert.equal(await page.locator('[name=newPassword]').count(),0);
+   // A refresh can arrive with no history state or with the skip-to-content fragment.
+   if(i===0)await page.evaluate(()=>history.replaceState(null,''));
+   else await page.evaluate(()=>location.hash='main');
+   await page.reload();
+   await page.locator('#title').getByText('My gate passes',{exact:true}).waitFor();
    await click('back-login');
    await page.locator('#staff-login').waitFor();
  }
