@@ -1,176 +1,145 @@
 'use strict';
-// Live and trial workspaces have separate server scopes. Admin verification
-// stays in this tab's memory and is cleared on exit or refresh.
-let staffToken='';
-let workspaceMode='', trialRole='', adminProof='', loginInfo, mappings=[];
-const trialAccounts=[
- ['employee','Employee','Dinesh Shah','Request your own pass'],
- ['coordinator','Coordinator','Sejal Mehta','Request for a worker'],
- ['hod','Department HOD','Rajesh Patel','Request a pass or review approvals'],
- ['alternate','Alternate HOD','Mira Desai','Review requests submitted by the HOD'],
- ['gate','Gate staff','Kiran Singh','Record OUT and IN']
-];
+let workspaceMode='',loginInfo,mappings=[],lockTimer,deadline=0,lastActivity=0,authVersion=0;
 const accountSwitch='<a class="account-switch" target="_top" href="/signout-with-chatgpt?return_to=%2F">Use a different account</a>';
 async function api(path,body){
  const headers={'X-Gate-Mode':workspaceMode||'staff'};
- if(staffToken && workspaceMode==='staff')headers['X-Gate-Session']=staffToken;
- if(workspaceMode==='admin' && adminProof)headers['X-Gate-Admin']=adminProof;
- if(workspaceMode==='trial')headers['X-Gate-Trial']=trialRole;
  const options={headers,cache:'no-store'};
+ const version=authVersion;
  if(body){
    headers['Content-Type']='application/json';
    options.method='POST';
    options.body=JSON.stringify(body);
  }
  const res=await fetch('/api/'+path,options);
- if(!res.headers.get('content-type')?.includes('application/json'))throw Error('Your Site session has expired. Reload to sign in again.');
+ if(!res.headers.get('content-type')?.includes('application/json'))throw Error('Reload to sign in again.');
  const data=await res.json();
+ if(version!==authVersion)throw Error('Session ended.');
+ if(res.status===401&&workspaceMode)void loginPage(workspaceMode,'Session expired. Sign in again.');
  if(!res.ok)throw Object.assign(new Error(data.error||'Request failed.'),{status:res.status});
+ const until=Number(res.headers.get('X-Session-Until'));
+ if(workspaceMode&&until>0){
+   const remaining=Number(res.headers.get('X-Session-Remaining'));
+   const next=remaining?Date.now()+remaining:until;
+   if(!deadline||path==='activity'||next<deadline)deadline=next;
+   clearTimeout(lockTimer);
+   lockTimer=setTimeout(lockIfIdle,Math.max(1,deadline-Date.now()+1));
+ }
  return data;
 }
-const hex=bytes=>Array.from(bytes,v=>v.toString(16).padStart(2,'0')).join('');
-async function passwordProof(password,salt){
- const encoder=new TextEncoder();
- const key=await crypto.subtle.importKey('raw',encoder.encode(password),'PBKDF2',false,['deriveBits']);
- const bits=await crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',salt:encoder.encode(salt),iterations:600000},key,256);
- return hex(new Uint8Array(bits));
-}
-function passwordFields(create){
- const attributes=' minlength="12" maxlength="128" autocomplete="'+(create?'new-password':'current-password')+'"';
- return input(create?'New admin password':'Admin password','password','','password',attributes)
-   +(create?'<p class="small-note">Use at least 12 characters.</p>'+input('Confirm password','repeat','','password',attributes):'');
-}
-async function loginPage(tab='staff',warning=''){
- ++loadVersion;
- if(staffToken){
-   const logout=api('local/sign-out',{}).catch(()=>{});
-   staffToken='';
-   await logout;
+function lockIfIdle(){
+ if(workspaceMode&&deadline&&Date.now()>=deadline){
+   void loginPage(workspaceMode,'Session expired. Sign in again.');
+   return true;
  }
+ return false;
+}
+for(const event of ['pointerdown','keydown','wheel','touchstart']){
+ document.addEventListener(event,e=>{
+   if(!e.isTrusted||!workspaceMode||!loginInfo?.local||lockIfIdle()||Date.now()-lastActivity<30000)return;
+   lastActivity=Date.now();
+   api('activity',{}).catch(()=>{});
+ },{capture:true,passive:true});
+}
+window.addEventListener('focus',lockIfIdle);
+document.addEventListener('visibilitychange',lockIfIdle);
+window.addEventListener('pageshow',e=>{if(e.persisted)location.reload()});
+async function loginPage(tab='staff',warning=''){
+ const version=++authVersion;
+ ++loadVersion;
+ const signOut=workspaceMode&&loginInfo?.local;
+ clearTimeout(lockTimer);
+ deadline=lastActivity=0;
  clearTimeout(toastTimer);
  $('toast').className='';
+ $('toast').textContent='';
  resetRegister();departmentSearch='';employeeSearch='';
- workspaceMode='';trialRole='';adminProof='';session=null;
- passes=[];members=[];mappings=[];selected=null;status='';search='';page='';plant=1;
+ workspaceMode='';session=null;
+ passes=[];deletedPasses=[];members=[];mappings=[];$('sync-status').textContent='';selected=null;status='';search='';page='';plant=1;
  if($('dialog').open)$('dialog').close();
- for(const key of ['workspace','account','navigation','primary','dialog'])$(key).replaceChildren();
+ $('print-pass')?.remove();
+ for(const key of ['workspace','account','navigation','primary','dialog','current-name','org','title','intro','path','mobile-nav'])$(key).replaceChildren();
  document.body.classList.add('signed-out');
  $('login').hidden=false;
  $('signin').textContent='Loading sign-in options…';
  try{
-   loginInfo=await api('login');
+   if(signOut)await api('local/sign-out',{});
+   const info=await api('login');
+   if(version!==authVersion)return;
+   loginInfo=info;
+   if(location.hash==='#signed-in'&&tab==='admin'&&info.local){
+     history.replaceState(null,'',location.pathname);
+     return enterWorkspace('admin');
+   }
+   if(location.hash==='#unavailable'){
+     history.replaceState(null,'',location.pathname);
+     warning='Company sign-in failed. Check your administrator assignment and MFA with IT.';
+   }
    showLogin(tab,warning);
  }catch(e){
+   if(version!==authVersion)return;
    $('signin').innerHTML='<h1>Sign in</h1><p>'+esc(e.message)+'</p>'
      +(e.status===401?'<a class="primary" target="_top" href="/signin-with-chatgpt?return_to=%2F">Sign in with ChatGPT</a>':button('Retry','login-tab','secondary','staff'));
  }
 }
 function showLogin(tab,warning=''){
- const {owner,email,salt,local}=loginInfo;
- const trial=tab==='trial',admin=tab==='admin';
- document.title=(trial?'Test accounts':admin?'Admin login':'Staff login')+' | Gatepass';
- let section='';
- if(trial&&owner){
-   section='<h1>Test the flow</h1><p>Start as an employee or coordinator. Switch to the HOD and gate accounts to complete the same pass.</p>'
-    +'<div class="trial-roles">'+trialAccounts.map(([id,role,name,task])=>
-      '<button type="button" class="trial-choice" data-act="trial" data-v="'+id+'"><strong>'+role+'</strong><span>'+name+'</span><small>'+task+'</small></button>').join('')+'</div>'
-    +'<p class="small-note">Sample requests are stored separately from the live register.</p>'+button('Back to login','login-tab','minimal','staff');
- }else{
-   section='<h1>'+(admin?'Administrator access':'Sign in to Gatepass')+'</h1><p>'+(admin?'Manage plants, staff and approvals.':local?'Enter your employee ID and password to continue.':'Open the workspace assigned to your Site account.')+'</p>'
-    +'<div class="entry-tabs" role="group" aria-label="Login type">'+['staff','admin'].map(id=>'<button type="button" data-act="login-tab" data-v="'+id+'" aria-pressed="'+(id===tab)+'" class="login-tab '+(id===tab?'chosen':'')+'">'+icon(id)+(id==='staff'?'Staff login':'Admin login')+'</button>').join('')+'</div>'
-    +(local?'':'<div class="verified"><span>Signed in to this Site as</span><strong>'+esc(email)+'</strong></div>');
-   if(admin&&owner){
-     section+='<form class="formgrid" id="admin-login">'+passwordFields(!salt)
-       +'<button class="primary">'+(salt?'Sign in as admin':'Create admin password')+'</button></form>';
-   }else if(admin){
-     section+='<p class="error">Admin login requires the Site owner account.</p>';
-   }else if(local){
-     section+='<form class="formgrid" id="staff-login">'
-       +input('Employee ID','code','','text','autocomplete="username" maxlength="40" placeholder="CHFOR02633"')
-       +input('Password','password','','password','autocomplete="current-password" maxlength="128" placeholder="Enter password"')
-       +'<button class="primary">Sign in '+icon('arrow')+'</button></form>';
-   }else{
-     section+=button('Continue as staff','staff-enter','primary wide-login');
+ const {owner,email,local}=loginInfo;
+ const admin=tab==='admin',activate=tab==='activate';
+ const title=admin?'Administrator access':activate?'Activate your account':'Sign in to Gatepass';
+ document.title=title+' | Gatepass';
+ let section='<h1>'+title+'</h1><p>'+(admin?'Use your administrator account.':activate?'Your code is valid for 15 minutes. Choose a password of 6 to 128 characters.':local?'Enter your employee ID and password.':'Open your assigned workspace.')+'</p>'
+   +'<div class="entry-tabs" role="group" aria-label="Login type">'+['staff','admin'].map(id=>'<button type="button" data-act="login-tab" data-v="'+id+'" aria-pressed="'+(id===(activate?'staff':tab))+'" class="login-tab '+(id===(activate?'staff':tab)?'chosen':'')+'">'+icon(id)+(id==='staff'?'Staff login':'Admin login')+'</button>').join('')+'</div>'
+   +(local?'':'<div class="verified"><span>Signed in as</span><strong>'+esc(email)+'</strong></div>');
+ if(admin){
+   if(local&&loginInfo.superadmin){
+     section+='<form class="formgrid" id="superadmin-login">'+input('Username or employee ID','code','','text','autocomplete="username" maxlength="40"')+
+       input('Password','password','','password','autocomplete="current-password" maxlength="128"')+
+       '<button type="submit" class="primary">Sign in as Superadmin</button></form>';
    }
-   if(!local)section+=accountSwitch;
-   if(owner)section+='<div class="trial-entry"><span>Using sample accounts?</span>'+button('Test the flow','login-tab','rowlink','trial')+'</div>';
- }
+   section+=owner?(local?'<a class="primary wide-login" href="/auth/start">Sign in with Microsoft</a>':button('Continue as administrator','admin-enter','primary wide-login')):
+     loginInfo.superadmin?'':'<p class="error">Contact IT to configure administrator access.</p>';
+ }else if(local){
+   section+='<form class="formgrid" id="staff-login">'+input('Employee ID','code','','text','autocomplete="username" maxlength="40"')
+    +(activate?input('Individual activation code','activation','','password','maxlength="32" autocomplete="one-time-code"')+
+      input('New password','password','','password','minlength="6" maxlength="128" autocomplete="new-password"')+
+      input('Confirm password','confirm','','password','maxlength="128" autocomplete="new-password"'):
+      input('Password','password','','password','autocomplete="current-password" maxlength="128"'))
+    +'<button type="submit" class="primary">'+(activate?'Activate and sign in':'Sign in')+'</button></form>'
+    +(activate?button('Back to sign-in','login-tab','minimal','staff'):'');
+ }else section+=button('Continue as staff','staff-enter','primary wide-login');
+ if(!local)section+=accountSwitch;
  $('signin').innerHTML=section+'<p id="login-error" class="error" role="alert">'+esc(warning)+'</p>';
 }
-async function signInStaff(node){
+async function signInAccount(node){
+ const admin=node.id==='superadmin-login';
  const submit=node.querySelector('.primary');
- const caption=submit.innerHTML;
  if(submit.disabled)return;
  const error=$('login-error');
  submit.disabled=true;
- submit.textContent='Signing in…';
  error.textContent='';
  try{
    const fields=Object.fromEntries(new FormData(node));
-   if(fields.newPassword!==fields.confirm)throw Error('Passwords must match.');
+   if(fields.activation!==undefined&&fields.password!==fields.confirm)throw Error('Passwords must match.');
    delete fields.confirm;
-   if(node.id==='first-login')fields.password='123456';
-   const result=await api('local/sign-in',fields);
+   await api(admin?'local/superadmin':'local/sign-in',fields);
    if(!node.isConnected)return;
-   if(result.mustChange){
-     $('signin').innerHTML='<h1>Set your password</h1><p>Replace your temporary password with a personal one of 12 to 128 characters.</p>'
-       +'<form id="first-login" class="formgrid">'+input('Employee ID','code',fields.code,'text','readonly autocomplete="username"')
-       +input('New password','newPassword','','password','minlength="12" maxlength="128" autocomplete="new-password"')
-       +input('Confirm password','confirm','','password','minlength="12" maxlength="128" autocomplete="new-password"')
-       +'<button class="primary">Save and sign in</button></form><p id="login-error" class="error" role="alert"></p>'
-       +button('Back to login','login-tab','minimal','staff');
-     $('first-login').elements.newPassword.focus();
-     return;
-   }
-   staffToken=result.token;
    node.reset();
-   await enterWorkspace('staff');
+   await enterWorkspace(admin?'admin':'staff');
  }catch(e){
    error.textContent=e.message;
-   const field=node.elements.password||node.elements.confirm;
-   field.value='';
-   field.focus();
- }finally{
-   submit.disabled=false;
-   submit.innerHTML=caption;
- }
+   node.elements.password.value='';
+   node.elements.password.focus();
+ }finally{submit.disabled=false}
 }
-async function enterWorkspace(mode,key='',openId){
+async function enterWorkspace(mode){
  page='';status='';search='';selected=null;
  if($('dialog').open)$('dialog').close();
- workspaceMode=mode;trialRole=key;
- if(mode!=='admin')adminProof='';
+ workspaceMode=mode;
  if(mode==='admin'&&loginInfo.local&&new URLSearchParams(location.search).get('section')==='hrms')page='HRMS integration';
- if(mode==='trial')page=['hod','alternate'].includes(key)?'Approvals':key==='gate'?'Gate desk':'Overview';
  await refresh();
  if(!session||workspaceMode!==mode)return;
  $('login').hidden=true;
  $('signin').replaceChildren();
  document.body.classList.remove('signed-out');
- if(openId)detail(openId);
-}
-async function verifyAdmin(formNode,change){
- const fields=new FormData(formNode);
- const create=change||!loginInfo.salt;
- const error=change?$('error'):$('login-error');
- const submit=formNode.querySelector('button[type="submit"]')||formNode.querySelector('.primary');
- if(create&&fields.get('password')!==fields.get('repeat')){error.textContent='Passwords must match.';return}
- const caption=submit.textContent;
- submit.disabled=true;submit.textContent='Verifying…';
- try{
-   const salt=create?hex(crypto.getRandomValues(new Uint8Array(16))):loginInfo.salt;
-   const proof=await passwordProof(fields.get('password'),salt);
-   if(!formNode.isConnected)return;
-   workspaceMode='admin';
-   if(create)await api(change?'manage/password':'admin/setup',{salt,proof});
-   adminProof=proof;loginInfo.salt=salt;
-   formNode.reset();
-   if(change){$('dialog').close();notice('Admin password changed');return}
-   await enterWorkspace('admin');
- }catch(e){
-   error.textContent=e.message;
-   if(!change){workspaceMode='';adminProof=''}
- }finally{submit.disabled=false;submit.textContent=caption}
 }
 function renderPlants(){
  heading('Plants','Manage locations and pause operations without losing pass history.',button('Add plant','plant-add','primary'));
@@ -291,7 +260,7 @@ document.addEventListener('keydown',e=>{
 function routeEditor(route,personal=false){
  const addresses=route.any??route;
  return '<fieldset id="approval-route"><legend>'+(personal?'Individual approval order':'HOD approval order')+'</legend>'
-   +'<p class="small-note">'+(personal?'Leave empty to use the department’s approval order.':'Individual approval rules take priority. An empty department list leaves approval to the admin.')
+   +'<p class="small-note">'+(personal?'Leave empty to use the department’s approval order.':'Individual approval rules take priority. An empty department list pauses approvals until a HOD is assigned.')
    +' Changes apply to pending and new passes.</p>'
    +'<div id="approval-rule"><label>Approval rule<select name="approvalMode" id="approval-mode">'+
       opts([['ordered','AND — All HODs in order'],['any','OR — Any one HOD']],route.any?'any':'ordered')+
@@ -350,7 +319,7 @@ function renderDepartmentRows(){
    rows.push('<tr><td><strong>'+esc(d.name)+'</strong>'+(query?'<small class="sub">'+esc(plantName(d.id))+'</small>':'')+'</td><td>'+d.people.length+
      people.slice(0,4).map(m=>'<small class="sub">'+esc(hodTitle(m))+'</small>').join('')+(people.length>4?'<small class="sub">+'+(people.length-4)+' more</small>':'')+'</td><td>'+
      (d.addresses.length>1?'<strong>'+(d.any?'OR — Any one HOD':'AND — All HODs in order')+'</strong>':'')+
-     (chain||'<span class="warn">Admin only</span>')+(!d.plant&&d.addresses.length>1?'<small class="sub">Until configured</small>':'')+
+     (chain||'<span class="warn">Assign an approver</span>')+(!d.plant&&d.addresses.length>1?'<small class="sub">Until configured</small>':'')+
      '</td><td data-plant="'+d.id+'">'+(plantActive(d.id)?button('Assign HOD','department','rowlink',d.name):'Disabled')+'</td></tr>');
  }
  $('department-results').innerHTML=(query?'<p class="dept-count">'+rows.length+' departments across all plants</p>':'')+
@@ -370,7 +339,7 @@ function adminDashboard(){
  const out=passes.filter(p=>p.status==='Out'),pending=passes.filter(p=>p.status==='Pending');
  const late=out.filter(p=>p.due<now).sort((a,b)=>a.due-b.due);
  const returned=passes.filter(p=>p.in_at&&local(p.in_at).slice(0,10)===day);
- heading('Admin overview',enabled+' active plants · '+staff.length.toLocaleString('en-IN')+' active staff · Plant time (IST)',button('Open register','page','primary','Pass register'));
+ heading('Admin overview',enabled+' active plants · '+staff.length.toLocaleString('en-IN')+' active staff · Plant time (IST)',(session.superadmin?button('＋ New pass','new','secondary'):'')+button('Open register','page','primary','Pass register'));
  const cards=[['Pending approval',pending.length,'Review requests','clock','Pending'],['Currently out',out.length,'View exits','exit','Out'],['Overdue',late.length,'Past expected return','clock','Overdue'],['Returned today',returned.length,'View returns','back','Returned today']];
  const kpis=cards.map(([label,count,caption,symbol,key])=>'<button class="dash-card" data-act="dash-filter" data-v="'+key+'"><span>'+label+'</span>'+icon(symbol)+'<b>'+count+'</b><small>'+caption+' →</small></button>').join('');
  const week=Array.from({length:7},(_,i)=>{

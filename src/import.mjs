@@ -120,7 +120,7 @@ async function validateRoster(run,location,csv){
   return rows;
 }
 
-async function importStaff({db,run,body,location,admin,auth}){
+async function importStaff({db,run,body,location,admin}){
   const plant=location.id;
   const rows=await validateRoster(run,location,body.csv);
   const invalid=rows.filter(r=>r.errors.length).length;
@@ -138,27 +138,28 @@ async function importStaff({db,run,body,location,admin,auth}){
     const records=[];
     for(const row of rows){
       const worker=row.role==='Worker';
-      const password=auth&&!worker?await auth.hashPassword(auth.defaultPassword):null;
       records.push({email:worker?'worker:'+crypto.randomUUID():row.code.toLowerCase()+'@chandansteel.net',
         designation:row.designation,joining_date:row.joining_date,enroll_no:row.enroll_no,grade:row.grade,
         name:row.name,code:row.code,department:row.department,person:'person:'+crypto.randomUUID(),
         role:worker||row.role==='Coordinator'?'Employee':row.role,coordinator:Number(row.role==='Coordinator'),
-        shop:Number(worker||row.shop==='yes'),route:row.approvers.length?JSON.stringify(row.approvers):null,password});
+        shop:Number(worker||row.shop==='yes'),route:row.approvers.length?JSON.stringify(row.approvers):null});
       progress.done++;
     }
-    // Recheck mappings and conflicts after asynchronous password derivation.
+    // Recheck mappings and conflicts before the atomic import.
     const latest=await validateRoster(run,location,body.csv);
     if(await digest(JSON.stringify([plant,location.name,latest]))!==signature)
       fail(409,'Assignments changed while preparing the upload. Preview the file again.');
     const id=crypto.randomUUID();
     // The count constraint on the audit row aborts the entire batch if the plant was paused.
     await db.batch([
+      run('INSERT INTO security_events(at,actor,action,target,details) VALUES(?,?,?,?,?)',
+        Date.now(),admin,'staff.import',id,JSON.stringify({plant,grants:records.map(({email,role,coordinator,shop,route})=>({email,role,coordinator,shop,route}))})),
       run(`INSERT INTO staff_imports(id,plant,imported_by,imported_at,records,logins)
         VALUES(?,?,?,?,CASE WHEN EXISTS(SELECT 1 FROM plant_names WHERE plant=? AND enabled=1 AND name=?) THEN ? ELSE 0 END,?)`,
         id,plant,admin,Date.now(),plant,location.name,records.length,logins),
       run(`INSERT INTO members(email,name,employee_code,plant,department,role,enabled,coordinator,person_id,shop_floor,approvers,password_hash,designation,joining_date,enroll_no,grade)
         SELECT value->>'email',value->>'name',value->>'code',?,value->>'department',value->>'role',1,
-          value->>'coordinator',value->>'person',value->>'shop',value->>'route',value->>'password',
+          value->>'coordinator',value->>'person',value->>'shop',value->>'route',NULL,
           value->>'designation', value->>'joining_date', value->>'enroll_no', value->>'grade' FROM json_each(?)`,
         plant,JSON.stringify(records))
     ]);

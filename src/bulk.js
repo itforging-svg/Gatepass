@@ -29,7 +29,7 @@ function openBulk(){
      </details>
      <label>Employee file<input id="roster-file" type="file" accept=".xlsx,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv" aria-describedby="csv-help"></label>
      <small id="csv-help">Up to 500 people per file. Excel (.xlsx) up to 2 MB or CSV UTF-8 up to 256 KB.</small>
-     <p class="hint">Only new records will be added. ${loginInfo.local?'Staff sign in with their employee ID and 123456, then choose a personal password.':'Grant Site access separately.'}</p>
+     <p class="hint">Only new records will be added. ${loginInfo.local?loginInfo.starter?'New staff can change the default password after signing in.':'Issue a separate activation code to each verified employee through Manage.':'Grant Site access separately.'}</p>
      <div id="import-history"></div>
    </div>
    <div id="import-preview" hidden></div>

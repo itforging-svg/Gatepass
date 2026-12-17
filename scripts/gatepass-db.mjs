@@ -2,7 +2,7 @@ import driver from 'mssql';
 import {execFileSync} from 'node:child_process';
 import {join} from 'node:path';
 
-export async function connect(){
+export async function connect({trustServerCertificate=false}={}){
   const password=Buffer.from(execFileSync(join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe'),
     ['-NoProfile','-NonInteractive','-Command',`
       $ErrorActionPreference='Stop'
@@ -12,7 +12,7 @@ export async function connect(){
     {windowsHide:true,encoding:'utf8',stdio:['pipe','pipe','ignore']}),'base64').toString('utf8');
   const pool=await new driver.ConnectionPool({
     server:'VM-CSLHR.CSL.COM',database:'Gatepass',user:'gatepass_user',password,
-    options:{encrypt:true,trustServerCertificate:process.env.GATEPASS_TRUST_CERTIFICATE==='1',appName:'Gatepass'},
+    options:{encrypt:true,trustServerCertificate:trustServerCertificate===true,appName:'Gatepass'},
     requestTimeout:60000
   }).connect();
   pool.on('error',()=>console.error('Gatepass SQL connection failed.'));
@@ -28,7 +28,6 @@ export function dialect(source){
       (_,field)=>`OPENJSON(COALESCE(JSON_QUERY(${field},'$.any'),${field})) WITH (address nvarchar(300) '$') WHERE address COLLATE DATABASE_DEFAULT=`)
     .replaceAll('json_each(','OPENJSON(')
     .replace(/json_insert\(history,'\$\[#\]',json\((@p\d+)\)\)/g,"JSON_MODIFY(history,'append $$',JSON_QUERY($1))")
-    .replace('password_hash IS NOT NULL AS has_password','CASE WHEN password_hash IS NOT NULL THEN 1 ELSE 0 END AS has_password')
     .replace(/r.route IS (@p\d+)/,'(r.route=$1 OR (r.route IS NULL AND $1 IS NULL))');
   if(q.endsWith(' RETURNING plant'))return `INSERT INTO plant_names(plant,name) OUTPUT inserted.plant
     SELECT GREATEST(COALESCE(MAX(plant),0),@p0)+1,@p1 FROM plant_names WITH(UPDLOCK,HOLDLOCK)
@@ -92,7 +91,8 @@ export function database(pool,tx=null){
       INSERT INTO members(email,employee_code,name,department,plant,designation,joining_date,enroll_no,grade,enabled,person_id,role,password_hash)
         SELECT email,code,name,department,plant,designation,joining_date,enroll_no,grade,1,person,'Employee',hash FROM #roster WHERE [action]='added';
       UPDATE m SET name=r.name,department=r.department,plant=r.plant,designation=r.designation,joining_date=r.joining_date,
-        enroll_no=r.enroll_no,grade=r.grade,enabled=r.enabled
+        enroll_no=r.enroll_no,grade=r.grade,enabled=r.enabled,
+        password_hash=CASE WHEN r.enabled=0 THEN NULL ELSE m.password_hash END
         FROM members m JOIN #roster r ON r.email=m.email WHERE r.[action] IN ('updated','disabled');
       MERGE hrms_links WITH(HOLDLOCK) AS dst USING #roster AS src ON dst.email=src.email
         WHEN MATCHED THEN UPDATE SET manager_email=src.boss,active=src.active,last_seen=@now
@@ -100,6 +100,7 @@ export function database(pool,tx=null){
       DROP TABLE #roster;`);
     },
     async transaction(fn){
+      if(tx)return fn(api);
       const t=pool.transaction();
       await t.begin(driver.ISOLATION_LEVEL.SERIALIZABLE);
       try{const result=await fn(database(pool,t));await t.commit();return result}
@@ -110,5 +111,5 @@ export function database(pool,tx=null){
   return api;
 }
 export function workerDb(sql){
-  return {batch:sql.batch,prepare(query){const s=sql.prepare(query);s.bound=true;return s}};
+  return {batch:sql.batch,transaction:fn=>sql.transaction(tx=>fn(workerDb(tx))),prepare(query){const s=sql.prepare(query);s.bound=true;return s}};
 }

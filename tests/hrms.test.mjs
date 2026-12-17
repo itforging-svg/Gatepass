@@ -15,8 +15,9 @@ function make(t){
  db.exec("INSERT INTO plant_names(plant,name) VALUES (11,'Forging'),(12,'Mumbai')");
  const data={rows:[{...employee},{...head}],revoked:[],offline:false};
  const service=createHrms(db,{
-   hashPassword:async()=>'placeholder',forgetSessions:e=>data.revoked.push(e),
-   connector:async({action,connection})=>{
+   targets:()=>['sql','windows'].map(auth=>({server:'sql.example.test',port:1433,database:'hr',username:'reader',auth})),forgetSessions:e=>data.revoked.push(e),
+   connector:async({action,connection,linked})=>{
+     if(linked)data.linked=linked;
      (data.flags??=[]).push(connection.trustServerCertificate);
      if(data.offline)throw Error('offline');
      if(action==='test')return {views:[{id:41,schema:'dbo',name:'Roster'}],account:'test',sealed:'private-value'};
@@ -76,16 +77,39 @@ test('all active plants keep company identities and flag incomplete profiles',as
  assert.equal(db.prepare("SELECT plant FROM hrms_members WHERE employee_code='H1'").get().plant,12);
 });
 
-test('certificate trust requires explicit opt-in and follows the saved connection',async t=>{
- const {preview,run,data}=make(t);
- for(const flag of [undefined,'true',true,false]){
-   data.flags=[];
-   const {token}=await preview(flag);
-   await run('confirm',{token});
-   await run('sync');
-   assert.deepEqual(data.flags,Array(4).fill(flag===true));
-   assert.equal((await run('status')).settings.trustServerCertificate,flag===true);
- }
+test('HRMS enforces destination policy and trusted certificates on setup and saved sync',async t=>{
+ const {preview,run,data,db,service}=make(t);
+ await assert.rejects(preview(true),/verification/);
+ await assert.rejects(preview('true'),/verification/);
+ await assert.rejects(run('test',{server:'other.example.test',port:1433,database:'hr',auth:'windows'}),/approve/);
+ assert.equal(data.flags,undefined);
+ const {token}=await preview();
+ await run('confirm',{token});
+ await run('sync');
+ assert.deepEqual(data.flags,Array(4).fill(false));
+ await run('schedule',{auto:true,minutes:15});
+ db.exec("UPDATE hrms_config SET next_at=0,settings=json_set(settings,'$.trustServerCertificate',json('true'))");
+ await assert.rejects(service.tick(),/approve/);
+ assert.equal(data.flags.length,4);
+ db.exec("UPDATE hrms_config SET settings=json_set(settings,'$.server','other.example.test','$.trustServerCertificate',json('false'))");
+ await assert.rejects(run('sync'),/approve/);
+ assert.equal(data.flags.length,4);
+});
+
+test('direct HRMS feed checks linked departures and clears existing credentials',async t=>{
+ const {run,row,db,data}=make(t);
+ data.rows=[{...employee,branch:'CH11'},{...head,status:'Active'}];
+ const {token}=await run('test',{server:'sql.example.test',port:1433,auth:'windows',database:'hr'});
+ await run('columns',{id:-1,token});
+ await run('confirm',{token:(await run('preview',{token})).token});
+ assert.equal(row().password_hash,null);
+ db.exec("UPDATE members SET password_hash='personal' WHERE employee_code='EMP1'");
+ data.rows[0].status='Inactive';
+ await run('sync');
+ assert.ok(data.linked.includes('EMP1'));
+ assert.equal(row().enabled,0);
+ assert.equal(row().password_hash,null);
+ assert.deepEqual(data.revoked,[row().email]);
 });
 
 test('approval priority and transfer keep permissions, identity, password and history',async t=>{
@@ -150,4 +174,19 @@ test('duplicate codes and stale previews cannot replace the current roster',asyn
  data.rows[1].name='new name';
  await assert.rejects(run('sync'));
  assert.equal(row().name,'Manually edited');
+});
+
+test('Merged branches stay in CH06, CH10 and CH12 across repeat HRMS syncs',async t=>{
+ const {run,data,db}=make(t);
+ db.exec("INSERT INTO plant_names(plant,name) VALUES(10,'3/16 NSTP'),(6,'3/15 ANGLE & FLAT BAR'); UPDATE plant_names SET name='3/22 MUMBAI OFFICE' WHERE plant=12");
+ data.rows=['3/19 COMMON SERVICE GROUP','4/30 Common_Service_Group','3/16 NSTP','2/2 Head Office','3/11 HEAD OFFICE','3/22 MUMBAI OFFICE','4/27 Seamless Tubes & Pipes','2/3 Unnamed','4/26 Angle_Flatbar','3/15 ANGLE & FLAT BAR']
+   .map((branch,i)=>({...employee,branch,code:'EMP'+i,manager:''}));
+ const {token}=await run('test',{server:'sql.example.test',port:1433,auth:'windows',database:'hr'});
+ const {branches}=await run('columns',{token,id:-1});
+ assert.deepEqual(branches,[{name:'3/16 NSTP',count:5},{name:'3/22 MUMBAI OFFICE',count:3},{name:'3/15 ANGLE & FLAT BAR',count:2}]);
+ const plan=await run('preview',{token,branches:[]});
+ assert.equal(plan.errorCount,0);
+ await run('confirm',{token:plan.token});
+ assert.deepEqual(db.prepare('SELECT plant FROM members ORDER BY employee_code').all().map(m=>m.plant),[10,10,10,12,12,12,10,10,6,6]);
+ assert.equal((await run('sync')).summary.unchanged,10);
 });

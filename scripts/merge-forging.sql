@@ -18,7 +18,6 @@ BEGIN
  CREATE TABLE dbo.forging_merge_backup (entity nvarchar(32),record_key nvarchar(300),old_plant int,old_name nvarchar(256) NULL,PRIMARY KEY(entity,record_key));
  UPDATE dbo.members SET plant=11 OUTPUT 'members',deleted.email,deleted.plant,NULL INTO dbo.forging_merge_backup WHERE plant=18;
  UPDATE dbo.passes SET plant=11 OUTPUT 'passes',deleted.id,deleted.plant,NULL INTO dbo.forging_merge_backup WHERE plant=18;
- UPDATE dbo.trial_passes SET plant=11 OUTPUT 'trial_passes',deleted.id,deleted.plant,NULL INTO dbo.forging_merge_backup WHERE plant=18;
  UPDATE dbo.staff_imports SET plant=11 OUTPUT 'staff_imports',deleted.id,deleted.plant,NULL INTO dbo.forging_merge_backup WHERE plant=18;
  DELETE FROM dbo.plant_names OUTPUT 'plant_names',deleted.enabled,deleted.plant,deleted.name INTO dbo.forging_merge_backup WHERE plant=18;
 END;

@@ -38,7 +38,7 @@ async function renderHrms(){
    });
    panel.innerHTML=box('Employee directory',
     '<div class="hr-line"><div><strong>'+esc(saved.server+' · '+saved.database)+'</strong><p>'+esc(saved.view.schema+'.'+saved.view.name)+' · '+(saved.auth==='sql'?'SQL Server':'Windows')+' authentication</p></div>'+badge(state.busy?'Running':state.auto?'Scheduled':'Manual')+'</div>'+
-    (saved.trustServerCertificate?'<p class="hint warn">Trust server certificate is on. Server identity verification is disabled for all syncs on this connection.</p>':'')+
+    (saved.trustServerCertificate?'<p class="hint warn">This saved connection is blocked. Edit it and save with a trusted server certificate.</p>':'')+
     '<div class="two"><div>Last successful sync<p>'+savedDate(state.last)+'</p></div><div>Next sync<p>'+(state.next?savedDate(state.next):'Automatic sync off')+'</p></div></div>'+
     '<details><summary>Saved column mapping</summary>'+table(['Gatepass','SQL Server'],hrColumns.map(([k,label])=>'<tr><td>'+esc(label)+'</td><td>'+esc(saved.mapping[k]||'—')+'</td></tr>'),'')+'</details>'+
     '<div class="hr-line">'+btn('edit','Edit connection & mapping')+btn('sync','Sync now','primary')+'</div>')+
@@ -61,8 +61,6 @@ async function renderHrms(){
      '<div class="two" id="hr-sql">'+inputField('username','Read-only login',c.username,'autocomplete="off"')+
      inputField('password','SQL password','','type="password" maxlength="128" autocomplete="new-password" placeholder="'+(c.auth==='sql'?'Leave blank to reuse saved password':'Enter password')+'"')+'</div>'+
      '<p id="hr-help" class="hint"></p>'+
-     '<div><label class="checkline"><input type="checkbox" name="trustServerCertificate" aria-describedby="hr-trust-note" '+(c.trustServerCertificate===true?'checked':'')+'>Trust server certificate</label>'+
-     '<p id="hr-trust-note" class="small-note">For temporary testing only. This skips server identity checks and could allow an impersonating server to receive your login.</p></div>'+
      '<div class="hr-line">'+(saved?btn('back','Cancel'):'<small>Connection encryption is always on.</small>')+btn('test','Test connection','primary')+'</div></form>'+
      '<div id="hr-view"></div>')+
      '<div id="hr-map"></div><div id="hr-preview"></div>';
@@ -76,7 +74,6 @@ async function renderHrms(){
    };
    toggle();
    form.oninput=e=>{
-     if(['server','port','database'].includes(e.target.name))form.elements.trustServerCertificate.checked=false;
      toggle();$('hr-view').replaceChildren();$('hr-map').replaceChildren();$('hr-preview').replaceChildren();screen('');
    };
    form.onsubmit=e=>{e.preventDefault();execute('test')};
@@ -99,7 +96,7 @@ async function renderHrms(){
      $('hr-map').innerHTML=box('All plants · '+total+' active employees',
        '<p>Matching plant names are linked automatically. Select a plant for any unmatched branch.</p>'+
        '<form id="hr-fields" class="formgrid">'+pairs+
-       note('Preview only. Anyone absent from this active list keeps their existing access. Review departures separately.')+
+       note('The sync also checks linked departures. HR must review missing staff and transfers before the next shift.')+
        (total?btn('preview','Preview sync','primary'):'No active employees found.')+'</form>');
      $('hr-fields').oninput=()=>{$('hr-preview').replaceChildren();previewToken=null};
      $('hr-map').scrollIntoView({block:'start'});
@@ -131,7 +128,7 @@ async function renderHrms(){
      (data.errorCount?'<p class="error">Correct '+data.errorCount+' issue(s) and preview again. No changes saved.</p>'+issues(data.problems):'')+
      (data.warnings.length?'<details open><summary>Review notes ('+data.warnings.length+')</summary>'+issues(data.warnings)+'</details>':'')+
      (changes.length?'<div class="hr-list">'+table(['First 100 changes','Action','Fields','Reporting manager'],changes,'')+'</div>':'')+
-     '<p class="hint">Reporting managers can review their assigned requests. Missing staff stay unchanged. New staff start with the temporary password and must change it at first sign-in.</p>'+
+     '<p class="hint">Reporting managers can review their assigned requests. Missing staff stay unchanged. '+(loginInfo.starter?'New staff can change the default password after signing in.':'New staff need an individual activation code from Manage.')+'</p>'+
      (data.errorCount?'':'<div class="hr-line">'+note('Saving applies these changes now.')+btn('confirm','Save & sync','primary')+'</div>'));
    $('hr-preview').scrollIntoView({block:'start'});
  }
@@ -154,7 +151,6 @@ async function renderHrms(){
      screen(({test:'Connecting to SQL Server…',columns:'Loading employee source…',preview:'Validating HRMS records…',sync:'Sync in progress…',confirm:'Applying changes…'})[action]||'Loading settings…');
      if(action==='test'){
        const input=values('hr-connect');
-       input.trustServerCertificate=$('hr-connect').elements.trustServerCertificate.checked;
        $('hr-connect').elements.password.value='';
        $('hr-map').replaceChildren();$('hr-view').replaceChildren();$('hr-preview').replaceChildren();
        toggle(true);
@@ -202,7 +198,7 @@ async function renderHrms(){
      if(result)root.scrollIntoView({block:'start'});
    }catch(e){
      if(!root.isConnected)return;
-     if(e.status===403){await loginPage('admin',e.message);return}
+     if(e.status===401){await loginPage('admin',e.message);return}
      screen(e.message,true);
      if(action==='sync'){try{state=await call('status');if(root.isConnected)dashboard()}catch{}}
      if(action==='load')panel.innerHTML=btn('load','Retry');

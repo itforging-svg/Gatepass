@@ -1,1 +1,1 @@
-{"name":"gatepass-local","private":true,"type":"module","dependencies":{"mssql":"^12.8.4"}}
+{"name":"gatepass-local","private":true,"type":"module","dependencies":{"fflate":"0.8.4","mssql":"^12.8.4","openid-client":"6.9.1","qrcode-generator":"2.0.4"}}

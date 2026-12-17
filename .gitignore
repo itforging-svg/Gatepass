@@ -1,1 +1,8 @@
 node_modules/
+
+*.dpapi
+.env
+policy.json
+preview-access.json
+sql-access.json
+*.dpapi.*

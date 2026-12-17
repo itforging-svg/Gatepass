@@ -50,7 +50,7 @@ function target(body){
   if(!database||database.length>128||!['sql','windows'].includes(auth))fail('Choose a database and authentication method.');
   const username=auth==='sql'?clean(body.username):'';
   if(auth==='sql'&&(!username||username.length>128))fail('Enter the read-only SQL login.');
-  return {server,port,database,auth,username,trustServerCertificate:body.trustServerCertificate===true};
+  return {server,port,database,auth,username,trustServerCertificate:false};
 }
 const directFields={code:'EmployeeCode',name:'EmployeeFullName',branch:'BranchName',department:'Department',
   manager:'ReportingManagerCode',status:'EmploymentStatus',designation:'Designation',joining_date:'JoiningDate',
@@ -77,9 +77,18 @@ function mapped(draft,body){
 }
 
 // Source rows are never used as SQL identifiers. Match employees once by normalized code.
-// The two HRMS companies retain separate branch IDs but share Gatepass CH11.
+// Group by HRMS company/branch ID so label changes cannot undo a plant merge.
+const mergedBranches=new Map();
+for(const [target,ids] of [
+  ['3/15 ANGLE & FLAT BAR',['3/15','4/26']],
+  ['3/16 NSTP',['3/16','3/19','4/30','4/27','2/3']],
+  ['3/14 FORGING',['3/14','4/28']],
+  ['3/22 MUMBAI OFFICE',['3/22','2/2','3/11']]
+]){
+  for(const id of ids)mergedBranches.set(id,target);
+}
 function directBranch(name){
-  return /^(3\/14|4\/28)\s/.test(clean(name))?'3/14 FORGING':name;
+  return mergedBranches.get(clean(name).split(/\s+/)[0])??name;
 }
 function groupedBranches(branches){
   const totals=new Map();
@@ -154,9 +163,9 @@ export function planRoster(rows,config,state){
     incoming.set(code,{code,email,profile,old,active,manager:active?key(r.manager):''});
   }
   for(const m of state.members){
-    if(m.hr_active!=null&&!seen.has(key(m.employee_code))){
+    if(m.hr_active===1&&m.enabled&&!seen.has(key(m.employee_code))){
       summary.missing++;
-      warnings.push({code:m.employee_code,message:'Missing from HRMS. Kept unchanged.'});
+      warnings.unshift({code:m.employee_code,message:'Missing from HRMS. HR must confirm access by the next shift. No automatic change.'});
     }
   }
   for(const item of incoming.values()){
@@ -164,16 +173,38 @@ export function planRoster(rows,config,state){
     const head=incoming.get(manager);
     const eligible=head&&head!==item&&head.active&&head.profile.enabled&&head.old?.role!=='Gate'&&!head.email.startsWith('worker:');
     const boss=eligible?head.email:null;
-    if(manager&&!boss)warnings.push({code,message:'Manager '+manager.slice(0,40)+' unavailable. Check manual routing or admin approval.'});
+    if(manager&&!boss)warnings.push({code,message:'Manager '+manager.slice(0,40)+' unavailable. Check the assigned approval route.'});
     const changes=old?Object.keys(profile).filter(k=>(old[k]??'')!==profile[k]):[];
     if(old&&(old.hr_active!==active||old.hr_manager!==boss))changes.push('HRMS link');
+    if(old&&active&&(changes.includes('plant')||changes.includes('department')))
+      warnings.push({code,message:'Transfer. HR must review roles and plant permissions before the next shift.'});
     const action=!old?'added':old.enabled&&!active?'disabled':changes.length?'updated':'unchanged';
     summary[action]++;
     result.push({code,email,active,boss,profile,action,changes});
   }
   return {result,summary,problems,warnings};
 }
-export function createHrms(sql,{hashPassword,defaultPassword,forgetSessions,connector=sqlServer}){
+export function createHrms(sql,{forgetSessions,connector=sqlServer,targets=()=>[]}){
+  function approved(connection){
+    const c=target(connection);
+    const ok=targets().some(t=>t.server?.toLowerCase()===c.server.toLowerCase()&&
+      t.port===c.port&&t.database===c.database&&t.auth===c.auth&&
+      (c.auth==='windows'||t.username===c.username));
+    if(!ok||connection.trustServerCertificate!==false)
+      fail('IT must approve this HRMS destination and login. Server certificate verification is required.',403);
+    return c;
+  }
+  const connect=input=>{
+    const verified=approved(input.connection);
+    return connector({...input,connection:{...input.connection,...verified}});
+  };
+  async function atomic(fn){
+    if(sql.transaction)return sql.transaction(fn);
+    sql.exec('BEGIN IMMEDIATE');
+    try{await fn(sql);sql.exec('COMMIT')}catch(e){sql.exec('ROLLBACK');throw e}
+  }
+  const event=(db,at,actor,action,details)=>db.prepare('INSERT INTO security_events(at,actor,action,target,details) VALUES(?,?,?,?,?)')
+    .run(at,actor,action,'HRMS',JSON.stringify(details));
   const getConfig=()=>sql.prepare('SELECT * FROM hrms_config WHERE id=1').get();
   const roster=async(db=sql)=>({
     plants:await db.prepare('SELECT * FROM plant_names ORDER BY plant').all(),
@@ -193,53 +224,54 @@ export function createHrms(sql,{hashPassword,defaultPassword,forgetSessions,conn
       minutes:saved?.minutes||15,last:saved?.last_success,next:saved?.next_at,runs,busy};
   }
   async function prepare(connection,sealed){
-    const {rows}=await connector({action:'read',connection,sealed});
     const state=await roster();
+    const linked=connection.view.id===-1?state.members.filter(m=>m.hr_active===1).map(m=>m.employee_code):[];
+    const {rows}=await connect({action:'read',connection,sealed,linked});
     return {...planRoster(rows,connection,state),connection,sealed,stamp:signature(state),token:randomUUID(),expires:Date.now()+600000};
   }
   async function apply(plan,source,actor){
     if(!plan||plan.expires<Date.now())fail('Preview expired. Run a fresh preview.',409);
     if(plan.problems.length)fail('Fix the flagged records before syncing.',409);
     const {result,summary,connection,sealed}=plan;
-    const additions=result.filter(r=>r.action==='added');
-    busy={phase:'Preparing accounts',total:additions.length,done:0};
-    const hashes=new Map();
-    for(let i=0;i<additions.length;i+=2){
-      await Promise.all(additions.slice(i,i+2).map(async r=>{
-        hashes.set(r.email,await hashPassword(defaultPassword));busy.done++;
-      }));
-    }
+    // New logins have no credential until an individual finishes activation.
     const now=Date.now();
+    approved(connection);
     const save=async db=>{
-      if(signature(await roster(db))!==plan.stamp)fail('Roster changed. Preview again.',409);
+      const state=await roster(db);
+      if(signature(state)!==plan.stamp)fail('Roster changed. Preview again.',409);
       if(db.syncMembers){
         await db.syncMembers(result.map(r=>({...r.profile,email:r.email,code:r.code,action:r.action,
-          boss:r.boss,active:r.active,person:'person:'+randomUUID(),hash:hashes.get(r.email)})),now);
+          boss:r.boss,active:r.active,person:'person:'+randomUUID(),hash:null})),now);
       }else{
     const insert=db.prepare(`INSERT INTO members(email,employee_code,name,department,plant,designation,joining_date,enroll_no,grade,
        enabled,person_id,role,password_hash) VALUES(?,?,?,?,?,?,?,?,?,1,?,'Employee',?)`);
-    const update=db.prepare(`UPDATE members SET name=?,department=?,plant=?,designation=?,joining_date=?,enroll_no=?,grade=?,enabled=? WHERE email=?`);
+    const update=db.prepare(`UPDATE members SET name=?,department=?,plant=?,designation=?,joining_date=?,enroll_no=?,grade=?,enabled=?,password_hash=CASE WHEN ?=0 THEN NULL ELSE password_hash END WHERE email=?`);
     const link=db.prepare(`INSERT INTO hrms_links(email,manager_email,active,last_seen) VALUES(?,?,?,?)
        ON CONFLICT(email) DO UPDATE SET manager_email=excluded.manager_email,active=excluded.active,last_seen=excluded.last_seen`);
       for(const r of result){
         const p=r.profile;
         const fields=[p.name,p.department,p.plant,p.designation,p.joining_date,p.enroll_no,p.grade];
-        if(r.action==='added')insert.run(r.email,r.code,...fields,'person:'+randomUUID(),hashes.get(r.email));
-        else if(r.action!=='unchanged')update.run(...fields,p.enabled,r.email);
+        if(r.action==='added')insert.run(r.email,r.code,...fields,'person:'+randomUUID(),null);
+        else if(r.action!=='unchanged')update.run(...fields,p.enabled,p.enabled,r.email);
         link.run(r.email,r.boss,r.active,now);
       }
       }
       await db.prepare(`INSERT INTO hrms_config(id,settings,protected_password,last_success) VALUES(1,?,?,?)
         ON CONFLICT(id) DO UPDATE SET settings=excluded.settings,protected_password=excluded.protected_password,last_success=excluded.last_success,
         next_at=CASE WHEN auto=1 THEN excluded.last_success+minutes*60000 END`).run(JSON.stringify(connection),sealed||null,now);
+      const byEmail=new Map(state.members.map(m=>[m.email,m]));
+      const scope=(m)=>m?{plant:m.plant,department:m.department,enabled:m.enabled,manager:m.hr_manager,active:m.hr_active}:null;
+      const changes=result.filter(r=>r.action!=='unchanged').map(r=>({
+        account:r.email,before:scope(byEmail.get(r.email)),after:scope({...r.profile,hr_manager:r.boss,hr_active:r.active})
+      }));
+      if(result.some(r=>r.action==='disabled'))
+        await db.prepare("DELETE FROM admin_access WHERE owner_id IN (SELECT 'grant:' || email FROM members WHERE enabled=0)").run();
+      if(changes.length)await event(db,now,actor,'hrms.access',changes);
+      if(source==='Setup')await event(db,now,actor,'hrms.configuration',{...target(connection),view:connection.view.id});
       await log(source,actor,'Success',summary,plan.warnings,db);
     };
-    if(sql.transaction)await sql.transaction(save);
-    else{
-      sql.exec('BEGIN IMMEDIATE');
-      try{await save(sql);sql.exec('COMMIT')}catch(e){sql.exec('ROLLBACK');throw e}
-    }
-    for(const r of result)if(r.action==='disabled')forgetSessions(r.email);
+    await atomic(save);
+    for(const r of result)if(r.action==='disabled'||r.action==='updated')forgetSessions(r.email);
     preview=null;
   }
   async function synchronize(source,actor,task){
@@ -281,19 +313,25 @@ export function createHrms(sql,{hashPassword,defaultPassword,forgetSessions,conn
     const saved=await getConfig();
     if(action==='schedule'){
       if(!saved||!intervals.includes(body.minutes)||typeof body.auto!=='boolean')fail('Check the schedule.');
-      await sql.prepare('UPDATE hrms_config SET auto=?,minutes=?,next_at=? WHERE id=1')
-        .run(Number(body.auto),body.minutes,body.auto?Date.now()+body.minutes*60000:null);
+      if(body.auto)approved(JSON.parse(saved.settings));
+      await atomic(async db=>{
+        const before=await db.prepare('SELECT auto,minutes FROM hrms_config WHERE id=1').get();
+        await db.prepare('UPDATE hrms_config SET auto=?,minutes=?,next_at=? WHERE id=1')
+          .run(Number(body.auto),body.minutes,body.auto?Date.now()+body.minutes*60000:null);
+        await event(db,Date.now(),actor,'hrms.schedule',{before,after:{auto:body.auto,minutes:body.minutes}});
+      });
       return status();
     }
     if(action==='sync')return runSaved('Manual',actor);
     if(action==='test'){
+      if(body.trustServerCertificate!==undefined&&body.trustServerCertificate!==false)fail('Server certificate verification is required.');
       const c=target(body);
-      const same=saved&&signature(target(JSON.parse(saved.settings)))===signature(c);
+      const same=saved&&!JSON.parse(saved.settings).trustServerCertificate&&signature(target(JSON.parse(saved.settings)))===signature(c);
       const password=c.auth==='sql'?body.password||'':'';
       const sealed=same&&!password?saved.protected_password:null;
       if(typeof password!=='string'||password.length>128||c.auth==='sql'&&!password&&!sealed)fail('Enter the SQL login password for this connection.');
-      const result=await connector({action,connection:c,password,sealed});
-      result.views=[{id:-1,schema:'HRMS',name:'All active employees (all plants)'},...result.views];
+      const result=await connect({action,connection:c,password,sealed});
+      result.views=[{id:-1,schema:'HRMS',name:'Active employees and linked departures (all plants)'},...result.views];
       const token=randomUUID();
       draft={token,connection:c,sealed:result.sealed,views:result.views,expires:Date.now()+1800000};
       preview=null;
@@ -310,7 +348,7 @@ export function createHrms(sql,{hashPassword,defaultPassword,forgetSessions,conn
       const view=d.views.find(v=>v.id===Number(body.id));
       if(!view)fail('Choose a listed SQL view.');
       const connection={...d.connection,view};
-      const source=await connector({action,connection,sealed:d.sealed});
+      const source=await connect({action,connection,sealed:d.sealed});
       const columns=view.id===-1?Object.values(directFields):source.columns;
       d.connection=connection;d.columns=columns;preview=null;
       return view.id===-1?{columns,branches:groupedBranches(source.branches)}:{columns};

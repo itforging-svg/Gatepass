@@ -16,12 +16,12 @@ try{
   local.exec('BEGIN');
   const schema=readFileSync(new URL('./gatepass-schema.sql',import.meta.url),'utf8');
   for(const part of schema.split(/^GO\s*$/m))await tx.request().batch(part);
-  for(const table of ['plant_names','admin_access','members','departments','passes','trial_passes','staff_imports','hrms_config','hrms_links','hrms_runs']){
+  for(const table of ['plant_names','admin_access','members','departments','passes','staff_imports','hrms_config','hrms_links','hrms_runs']){
     const cols=local.prepare('pragma table_info('+table+')').all();
     const fields=cols.map(c=>'['+c.name+']').join(',');
     const spec=cols.map(c=>'['+c.name+'] '+(c.type==='INTEGER'?'bigint':'nvarchar(max)')).join(',');
     const rows=local.prepare('SELECT * FROM '+table).all();
-    const identity=['passes','trial_passes','hrms_runs'].includes(table);
+    const identity=['passes','hrms_runs'].includes(table);
     if(rows.length){
       const mode=identity?'SET IDENTITY_INSERT dbo.'+table+' ':'';
       await tx.request().input('data',JSON.stringify(rows)).query((mode?mode+'ON;':'')+

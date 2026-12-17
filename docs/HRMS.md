@@ -1,19 +1,21 @@
 # Gatepass HRMS integration
 
-[Open HRMS integration](http://127.0.0.1:8174/admin?section=hrms) and sign in as the administrator.
+[Open HRMS integration](https://gatepass.csl.com/admin) and sign in as the administrator.
 This connector runs on the local Windows Gatepass server. The application writes to the separate
 `Gatepass` database on `VM-CSLHR.CSL.COM`. The HRMS database supplies read-only employee data.
 
-## All active employees across plants
+## Active employees and linked departures
 
-Test the connection, choose **HRMS.All active employees (all plants)** and load columns.
+Test the connection, choose **HRMS.Active employees and linked departures (all plants)** and load columns.
 This option runs [a fixed SELECT](../scripts/hrms-active.sql) with read access to the listed tables.
 It uses the employee master branch and department and latest effective Direct manager.
 It includes every company with Emp_Left N and no past or current leaving date.
 Match each company/branch to a plant, preview and review warnings before confirming.
 New branches need mapping. Duplicate active codes block the sync. Missing departments
 retain the existing department or use Unassigned. Review missing managers and disabled plants.
-This source omits leavers. Review missing accounts and disable departures separately.
+Each read also checks codes with active HRMS links. A confirmed leaving status or a leaving
+date through today in India disables the account and clears the credential. HR must review
+unmatched records and transfers before the next shift. Reconcile historical departures at cutover.
 
 ## Alternative employee view
 
@@ -40,11 +42,10 @@ Limit the view to 25,000 rows and keep each selected value under 1,025 character
 
 ## Configure and operate
 
-Keep **Trust server certificate** off for normal use. Turning it on retains encryption
-but skips server identity checks. Use it only for temporary testing. Changing this
-setting requires re-entering the SQL password. Save & sync persists the choice for
-manual and scheduled runs. To restore verification, edit the connection, clear the
-checkbox, test, preview and save again.
+IT maintains a protected list of HRMS destinations and permitted reader accounts. Test,
+preview and scheduled sync enforce that list and certificate verification. Edit and save
+legacy connections with certificate trust exceptions before resuming the scheduler.
+See the [deployment guide](../deploy/DEPLOY.md).
 
 1. Select Windows authentication to use the Windows account running the local Node process.
    For SQL authentication enter the dedicated login and password in the admin form.
@@ -56,22 +57,20 @@ checkbox, test, preview and save again.
    counts, up to 100 changed employees and up to 500 entries per issue list. Correct any
    blocking errors first. A preview expires after ten minutes.
 4. **Save & sync** applies the preview and saves the connection in one transaction.
-   New accounts use Gatepass's current temporary password and first-login password change.
-   Protect access to the local app during enrolment. A shared initial password lets anyone
-   who knows an unused ID claim that account. Use individual onboarding credentials before wider rollout.
+   New accounts require individual activation. Verify the employee before issuing a
+   single-use code through Manage. The code expires after 15 minutes.
 5. **Sync now** applies a fresh read immediately. To schedule ongoing syncs, turn on
    **Automatic sync**, choose the interval and save. Automatic sync starts off. The default
    interval is 15 minutes. The server checks for due work every 30 seconds while running
    and resumes overdue work on startup. Review the last ten runs in **Sync history**.
-   Large first imports may take several minutes to prepare individual credentials.
 
 ## Rules
 
 - Employee code matches existing staff or worker records. Worker-only records stay login-free.
-  Existing passwords, roles, coordinator flags, manual approvals and pass records are retained.
+  Active staff retain passwords, roles, coordinator flags, manual approvals and pass history.
 - Personal approval order takes priority over configured department order, then the HRMS
-  manager. An explicitly empty department order means admin only. Without a valid manager,
-  a linked employee defaults to admin approval. Managers can approve assigned passes across plants.
+  manager. Without a valid assigned route, configure an eligible HOD before approving.
+  Managers can approve assigned passes across plants.
   Gate staff and roster-only workers cannot act as reporting managers.
 - A mapped inactive value or leaving date on or before today in IST disables access.
   Previously disabled accounts remain disabled on rehire until the admin reactivates them.
@@ -92,13 +91,9 @@ the same account and restart Gatepass. That script checks the login before savin
 ```powershell
 node scripts/build.mjs
 node --test tests/hrms.test.mjs
-node scripts/local.mjs
 ```
 
-The current server has an untrusted certificate. The temporary exception used during
-cutover is `$env:GATEPASS_TRUST_CERTIFICATE='1'` in the startup shell before running Node,
-or `-TrustServerCertificate` on the credential script. This skips server certificate
-verification. Remove the exception once Windows trusts the SQL Server certificate.
+Use the intranet launcher documented in the deployment guide. The local preview has no HRMS access.
 
 Back up the Gatepass SQL database before upgrades. The old local SQLite file only
 contains data up to cutover. The SQLite rollback scripts do not apply to SQL Server.

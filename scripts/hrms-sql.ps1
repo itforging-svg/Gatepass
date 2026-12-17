@@ -19,7 +19,7 @@ try {
     $builder['Connect Timeout']=8
     $builder['ApplicationIntent']='ReadOnly'
     $builder['Encrypt']=$true
-    $builder['TrustServerCertificate']=($s.trustServerCertificate -is [bool] -and $s.trustServerCertificate)
+    $builder['TrustServerCertificate']=$false
     $builder['Pooling']=$false
     $sealed=$null
     if ($s.auth -eq 'windows') {
@@ -71,6 +71,11 @@ try {
     if ($s.view.id -eq -1) {
         $stage='read'
         $source=[IO.File]::ReadAllText((Join-Path $PSScriptRoot 'hrms-active.sql'))
+        # Include known staff in the read even when they leave the active roster.
+        $cmd.Parameters.Add('@linked',[Data.SqlDbType]::NVarChar,-1).Value=if($query.action -eq 'read') {
+            ConvertTo-Json -Compress -InputObject @($query.linked)
+        } else { '[]' }
+        $cmd.Parameters.Add('@today',[Data.SqlDbType]::Date).Value=[TimeZoneInfo]::ConvertTimeBySystemTimeZoneId([datetime]::UtcNow,'India Standard Time').Date
         if ($query.action -eq 'columns') {
             $cmd.CommandText="SELECT BranchName, COUNT(*) FROM ($source) roster GROUP BY BranchName ORDER BY BranchName"
             $reader=$cmd.ExecuteReader()

@@ -1,0 +1,111 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {createIdentity,passwordHash} from '../scripts/identity.mjs';
+import {fixture} from './fixture.mjs';
+
+test('Standalone Superadmin is separate from staff and revocable',async t=>{
+  const {sql,db}=fixture();
+  t.after(()=>db.close());
+  const config={superadmin:await passwordHash('fixture-admin')};
+  const auth=createIdentity(sql,{policy:()=>config});
+  const data={code:'cslsuperadmin',password:'fixture-admin'};
+  await assert.rejects(auth.superadmin({...data,password:'wrong'}),{status:401});
+  await assert.rejects(auth.superadmin({...data,code:'EMP'}),{status:401});
+  const token=await auth.superadmin(data);
+  const person=await auth.authenticate(token,'admin');
+  assert.equal(person.correct,true);
+  assert.equal(person.email,'local:cslsuperadmin');
+  await assert.rejects(auth.authenticate(token,'staff'),{status:401});
+  delete config.superadmin;
+  await assert.rejects(auth.authenticate(token,'admin'),{status:401});
+});
+
+test('Default password remains valid until changed for enabled logins, never for workers, disabled users or pending resets',async t=>{
+  const {sql,db}=fixture();
+  t.after(()=>db.close());
+  const config={starter:await passwordHash('222222')};
+  const auth=createIdentity(sql,{policy:()=>config});
+  const insert=db.prepare("INSERT INTO members(email,name,employee_code,plant,department,role,enabled,password_hash) VALUES(?,'Sample',?,1,'Operations','Employee',?,?)");
+  insert.run('staff@example.test','EMP',1,null);
+  insert.run('worker:123','WORK',1,null);
+  insert.run('disabled@example.test','OFF',0,null);
+  insert.run('reset@example.test','RESET',1,'activate:123:abc');
+  const data={code:'EMP',password:'222222'};
+  for(const code of ['WORK','OFF','RESET','UNKNOWN'])await assert.rejects(auth.staff({...data,code}),{status:401});
+  const first=await auth.staff(data);
+  const second=await auth.staff(data);
+  assert.equal((await auth.authenticate(first,'staff')).email,'staff@example.test');
+  assert.equal(db.prepare("SELECT password_hash FROM members WHERE employee_code='EMP'").get().password_hash,null);
+  await assert.rejects(auth.changePassword(second,{password:'wrong',newPassword:'333333'}),{status:400});
+  await assert.rejects(auth.changePassword(second,{...data,newPassword:'123'}),{status:400});
+  const session=await auth.changePassword(second,{...data,newPassword:'333333',email:'disabled@example.test'});
+  await assert.rejects(auth.authenticate(first,'staff'),{status:401});
+  await assert.rejects(auth.authenticate(second,'staff'),{status:401});
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM security_events WHERE action='staff.password_changed'").get().n,1);
+  assert.equal((await auth.authenticate(session,'staff')).email,'staff@example.test');
+  await assert.rejects(auth.authenticate(session,'admin'),{status:401});
+  await assert.rejects(auth.staff(data),{status:401});
+  const personal=await auth.staff({...data,password:'333333'});
+  await auth.changePassword(personal,{password:'333333',newPassword:'444444'});
+  await assert.rejects(auth.staff({...data,password:'333333'}),{status:401});
+  assert.ok(await auth.staff({...data,password:'444444'}));
+});
+
+test('Admin resets only the selected active login, without affecting other staff',async t=>{
+  const f=fixture({starterEnabled:true});
+  t.after(()=>f.db.close());
+  await f.assign('ONE');
+  await f.assign('TWO');
+  const config={starter:await passwordHash('222222')};
+  const auth=createIdentity(f.sql,{policy:()=>config});
+  const saved=await passwordHash('personal');
+  f.db.prepare('UPDATE members SET password_hash=?').run(saved);
+  const token=await auth.staff({code:'ONE',password:'personal'});
+  const body={email:f.email('ONE'),code:'ONE'};
+  await f.call('TWO','manage/reset-password',body,403);
+  await f.manage('reset-password',{...body,code:'TWO'},409);
+  assert.equal((await auth.authenticate(token,'staff')).email,body.email);
+  await f.manage('reset-password',body);
+  await assert.rejects(auth.authenticate(token,'staff'),{status:401});
+  await assert.rejects(auth.staff({code:'ONE',password:'personal'}),{status:401});
+  assert.ok(await auth.staff({code:'ONE',password:'222222'}));
+  assert.ok(await auth.staff({code:'TWO',password:'personal'}));
+  await f.manage('disable',{email:body.email});
+  await f.manage('reset-password',body,409);
+  const audit=f.db.prepare("SELECT actor,target,details FROM security_events WHERE action='reset-password'").all();
+  assert.equal(audit.length,1);
+  assert.equal(audit[0].actor,f.admin);
+  assert.equal(audit[0].target,body.email);
+  assert.ok(!audit[0].details.includes(saved));
+});
+
+test('Multiple named grants keep staff credentials separate and respect revocation and configured idle time',async t=>{
+  const f=fixture();
+  t.after(()=>f.db.close());
+  const cfg={superadmin:await passwordHash('fixture-root'),starter:await passwordHash('fixture-staff'),idleMinutes:2};
+  let clock=Date.now();
+  const auth=createIdentity(f.sql,{policy:()=>cfg,now:()=>clock});
+  const root=await auth.authenticate(await auth.superadmin({code:'cslsuperadmin',password:'fixture-root'}),'admin');
+  const accounts=[];
+  for(const code of ['ONE','TWO']){
+    await f.assign(code);
+    const data={action:'grant',email:f.email(code),code};
+    const {password}=await auth.manageGrant(root,data);
+    const stored=f.db.prepare('SELECT salt,verifier FROM admin_access WHERE owner_id=?').get('grant:'+data.email);
+    assert.equal(stored.verifier.length,128);
+    assert.ok(!stored.verifier.includes(password));
+    await assert.rejects(auth.superadmin({code,password:'fixture-staff'}),{status:401});
+    const session=await auth.superadmin({code,password});
+    const admin=await auth.authenticate(session,'admin');
+    assert.equal(admin.superadmin,true);
+    await assert.rejects(auth.manageGrant(admin,data),{status:403});
+    assert.ok(await auth.staff({code,password:'fixture-staff'}));
+    accounts.push({session,data});
+  }
+  await auth.manageGrant(root,{...accounts[0].data,action:'revoke'});
+  await assert.rejects(auth.authenticate(accounts[0].session,'admin'),{status:401});
+  clock+=119999;
+  assert.ok(await auth.authenticate(accounts[1].session,'admin'));
+  clock+=1;
+  await assert.rejects(auth.authenticate(accounts[1].session,'admin'),{status:401});
+});

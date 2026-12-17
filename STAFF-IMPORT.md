@@ -23,12 +23,13 @@ Leave HOD IDs blank to use department approvals. The older Plant Code, Employee 
 Full Name, Department and Role layout remains supported.
 
 HODs may be active in another plant or included in the same file in any order.
-The local app creates staff logins with the existing temporary password and requires
-a personal password at first sign-in. Keep passwords out of the file.
+Imported logins start without credentials. Verify each employee and use Manage to issue an
+individual 15-minute activation code. The employee sets a personal password using Activate account
+or reset password. Keep passwords and activation codes out of the file.
 
 Select Preview upload. If any row fails, download the error report and correct the original file.
 Review the destination and login counts, then select Import. Keep the dialog open while the
-app prepares accounts. Check Recent uploads for the last three successful imports at this plant.
+app saves the verified rows. Check Recent uploads for the last three successful imports at this plant.
 
 ## Import safeguards
 
@@ -38,8 +39,8 @@ are never overwritten or reactivated. Use Manage for an individual change.
 
 The browser uses the bundled fflate library for Excel files. It sends only the
 selected sheet's values to the existing CSV validator. The server processes one bounded CSV per request. Preview collects row errors without writes.
-Confirmation checks the preview signature, derives password hashes asynchronously and rechecks
+Confirmation checks the preview signature, rechecks the selected plant and verifies
 assignments. One import runs per plant at a time in the local process. An atomic database batch
 writes all assignments and the audit record together. A failed batch rolls back both.
-The audit table stores the administrator, plant, time and counts. Uploaded files are not retained.
+The audit records include the administrator, plant, time, counts and assigned roles. Uploaded files are not retained.
 Progress and completion are shown in the app. No external notification service is used.

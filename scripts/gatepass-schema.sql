@@ -15,14 +15,14 @@ CREATE TABLE dbo.passes(id int IDENTITY PRIMARY KEY,request_key nvarchar(80) UNI
  name nvarchar(200) NOT NULL,employee_code nvarchar(80) NOT NULL,plant int NOT NULL,department nvarchar(120) NOT NULL,
  pass_date nvarchar(10) NOT NULL,due bigint NOT NULL,reason nvarchar(max) NOT NULL,status nvarchar(32) NOT NULL,
  out_at bigint NULL,in_at bigint NULL,updated bigint NOT NULL,history nvarchar(max) NOT NULL CHECK(ISJSON(history)=1),requested_by nvarchar(300) NULL);
-CREATE TABLE dbo.trial_passes(id int IDENTITY PRIMARY KEY,request_key nvarchar(80) UNIQUE NOT NULL,uid nvarchar(300) NOT NULL,
- name nvarchar(200) NOT NULL,employee_code nvarchar(80) NOT NULL,plant int NOT NULL,department nvarchar(120) NOT NULL,
- pass_date nvarchar(10) NOT NULL,due bigint NOT NULL,reason nvarchar(max) NOT NULL,status nvarchar(32) NOT NULL,
- out_at bigint NULL,in_at bigint NULL,updated bigint NOT NULL,history nvarchar(max) NOT NULL CHECK(ISJSON(history)=1),requested_by nvarchar(300) NULL);
 CREATE UNIQUE INDEX single_open_exit ON dbo.passes(uid) WHERE status='Out';
-CREATE UNIQUE INDEX trial_single_exit ON dbo.trial_passes(uid) WHERE status='Out';
 CREATE INDEX passes_by_scope ON dbo.passes(plant,department,status);
 CREATE INDEX submitted_passes ON dbo.passes(requested_by,plant,department);
+CREATE TABLE dbo.security_events(
+ id bigint IDENTITY PRIMARY KEY, at bigint NOT NULL, actor nvarchar(300) NOT NULL,
+ action nvarchar(80) NOT NULL, target nvarchar(500) NOT NULL,
+ details nvarchar(max) NOT NULL CHECK(ISJSON(details)=1)
+);
 CREATE TABLE dbo.staff_imports(id nvarchar(80) PRIMARY KEY,plant int NOT NULL,imported_by nvarchar(300) NOT NULL,imported_at bigint NOT NULL,
  records int NOT NULL CHECK(records BETWEEN 1 AND 500),logins int NOT NULL,CHECK(logins BETWEEN 0 AND records));
 CREATE TABLE dbo.hrms_config(id int PRIMARY KEY CHECK(id=1),settings nvarchar(max) NOT NULL,protected_password nvarchar(max) NULL,

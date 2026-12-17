@@ -3,8 +3,7 @@
 param(
     [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Database,
     [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Login,
-    [ValidateRange(1,65535)][int]$Port=1433,
-    [switch]$TrustServerCertificate
+    [ValidateRange(1,65535)][int]$Port=1433
 )
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Data
@@ -15,8 +14,7 @@ $config['Application Name']='Gatepass destination inspection'
 $config['Connect Timeout']=8
 $config['Pooling']=$false
 $config['Encrypt']=$true
-$config['TrustServerCertificate']=$TrustServerCertificate.IsPresent
-if ($TrustServerCertificate) { Write-Warning 'This check skips SQL Server certificate verification.' }
+$config['TrustServerCertificate']=$false
 $connection=[System.Data.SqlClient.SqlConnection]::new($config.ConnectionString)
 $password=Read-Host "SQL password for $Login on $Database" -AsSecureString
 try {

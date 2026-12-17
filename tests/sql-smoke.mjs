@@ -6,11 +6,10 @@ import assert from 'node:assert/strict';
 // Runs only inside a migration dry run. The caller always rolls back.
 export async function smoke(db){
  const owner='test-owner@example.test',origin='http://localhost';
- const env={DB:workerDb(db),ACCESS_MANAGER_EMAIL:owner,localAuth:{defaultPassword:"123456",hashPassword:async()=>'test',forgetSessions:()=>{}}};
- const proof='a'.repeat(64);
+ const env={DB:workerDb(db),ACCESS_MANAGER_EMAIL:owner};
  async function call(who,path,body){
    const email=who==='admin'?owner:who+'@chandansteel.net';
-   const headers={origin,'Content-Type':'application/json','X-Gate-Admin':proof,'X-Gate-Mode':who==='admin'?'admin':'staff',
+   const headers={origin,'Content-Type':'application/json','X-Gate-Mode':who==='admin'?'admin':'staff',
     'oai-authenticated-user-email':email,'oai-authenticated-user-id':'local:'+email};
    const res=await worker.fetch(new Request(origin+'/api/'+path,{method:body?'POST':'GET',headers,body:JSON.stringify(body)}),env);
    const data=await res.json();
@@ -18,7 +17,6 @@ export async function smoke(db){
    return data;
  }
  const admin=(path,b)=>call('admin','manage/'+path,b);
- await call('admin','admin/setup',{proof,salt:'f'.repeat(32)});
  await call('admin','session');
  const {plant}=await admin('plant',{name:'SQL TEST PLANT',create:true});
  await admin('plant',{name:'SQL TEST RENAMED',plant});
@@ -38,7 +36,7 @@ export async function smoke(db){
  assert.equal(typeof row.out_at,'number');
  await admin('passes');
  console.log('SQL approval and movement flow verified');
- const svc=createHrms({...db,transaction:fn=>fn(db)},{hashPassword:async()=>'test',forgetSessions:()=>{},
+ const svc=createHrms({...db,transaction:fn=>fn(db)},{forgetSessions:()=>{},targets:()=>[{server:'test',port:1433,database:'test',auth:'windows'}],
    connector:async({action})=>action==='test'?{views:[]}:action==='columns'?{branches:[]}:{rows:[{name:'Test',code:'SQL_TEST_NEW',department:'Test',status:'Active',branch:'CH01'}]}});
  const req=(action,body={})=>svc.request({action,...body},owner);
  await req('status');

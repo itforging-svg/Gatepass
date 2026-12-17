@@ -1,0 +1,19 @@
+{
+  "tenant": "replace-with-tenant-guid",
+  "client": "replace-with-client-guid",
+  "context": "c1",
+  "idleMinutes": 15,
+  "admins": [
+    "replace-with-operator-object-guid"
+  ],
+  "correctors": [],
+  "hrms": [
+    {
+      "server": "hrms.example.invalid",
+      "port": 1433,
+      "database": "HRMS",
+      "auth": "sql",
+      "username": "gatepass_reader"
+    }
+  ]
+}

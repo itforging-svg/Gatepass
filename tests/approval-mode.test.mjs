@@ -1,31 +1,24 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { DatabaseSync } from 'node:sqlite';
-import { readFileSync,readdirSync } from 'node:fs';
+import {previewDatabase} from '../scripts/preview-db.mjs';
+import {workerDb} from '../scripts/gatepass-db.mjs';
 import worker from '../dist/server/index.js';
 
 test('personal OR, ordered AND, delegated requests and final decisions',async t=>{
- const db=new DatabaseSync(':memory:');
+ const sql=previewDatabase(),db=sql.sqlite;
  t.after(()=>db.close());
- const folder=new URL('../drizzle/',import.meta.url);
- for(const name of readdirSync(folder).filter(n=>n.endsWith('.sql')).sort())db.exec(readFileSync(new URL(name,folder),'utf8'));
  db.exec("INSERT INTO plant_names(plant,name) VALUES(1,'A'),(2,'B')");
- const DB={prepare(q){
-   const stmt=db.prepare(q);
-   let args=[];
-   return {bind(...a){args=a;return this},first:()=>stmt.get(...args),all:()=>({results:stmt.all(...args)}),run:()=>({meta:stmt.run(...args)})};
- }};
+ const DB=workerDb(sql);
  const email=code=>code+'@chandansteel.net';
- const origin='http://localhost',proof='a'.repeat(64);
+ const origin='http://localhost';
  async function call(code,path,body,status=200){
    const headers={'oai-authenticated-user-email':email(code),'oai-authenticated-user-id':'local:'+email(code),
-     'X-Gate-Mode':code==='admin'?'admin':'staff','X-Gate-Admin':proof,'Content-Type':'application/json',origin};
+     'X-Gate-Mode':code==='admin'?'admin':'staff','Content-Type':'application/json',origin};
    const res=await worker.fetch(new Request(origin+'/api/'+path,{headers,method:body?'POST':'GET',body:JSON.stringify(body)}),{DB,ACCESS_MANAGER_EMAIL:email('admin')});
    const result=await res.json();
    assert.equal(res.status,status,path+' '+(result.error||''));
    return result;
  }
- await call('admin','admin/setup',{proof,salt:'b'.repeat(32)});
  const employee={code:'E',name:'Employee',plant:1,department:'Sales',role:'Employee'};
  for(const code of ['e','first','second','other']){
    await call('admin','manage/member',code==='e'?employee:{...employee,code,name:code,role:'HOD',plant:code==='second'?2:1});
