@@ -84,19 +84,36 @@ function approvalProgress(pass, history) {
   return {route,completed};
 }
 
+function authorizationProgress(pass,history){
+ const rule=JSON.parse(pass.auth_route||'[]');
+ const addresses=rule.any||rule;
+ if(!addresses.length)return null;
+ const route=rule.any?[addresses]:addresses.map(email=>[email]);
+ let completed=0;
+ for(const event of history){
+   if(event.decision==='approve'&&event.stage==='authorization'&&route[completed]?.includes(event.email))completed++;
+ }
+ return {route,completed,any:!!rule.any,ready:history.some(e=>e.hodComplete===true)};
+}
 function displayPass(p,member,uid,heads,active) {
-  const {uid:owner,request_key,requested_by,history,route:rawRoute,...view}=p;
+  const {uid:owner,request_key,requested_by,history,route:rawRoute,auth_route:rawAuth,...view}=p;
   view.history=JSON.parse(history);
   view.initiated=requested_by===uid;
   view.delegated=Boolean(view.history[0]?.onBehalf);
-  const {route,completed,any}=approvalProgress(p,view.history);
+  const authorization=authorizationProgress(p,view.history);
+  const authStage=!!authorization?.ready;
+  const {route,completed,any}=authStage?authorization:approvalProgress(p,view.history);
+  if(p.status==='Pending'){
+    view.stage=authStage?'authorization':'hod';
+    view.requiresAuthorization=!!authorization;
+  }
   view.paused=!active.has(p.plant);
-  view.canDecide=!view.paused && (member.role==='HOD' && active.has(member.plant) && owner!==member.person && requested_by!==uid &&
+  view.canDecide=p.status==='Pending'&&!view.paused && ((authStage||member.role==='HOD') && active.has(member.plant) && owner!==member.person && requested_by!==uid &&
       (!route || !!route[completed]?.includes(member.email)));
   if (p.status==='Pending' && route) {
     view.anyHod=!!any;
     view.steps=route.map((group,index)=>({
-      name:group.map(address=>heads.get(address)||'Unavailable HOD').join(' OR '),done:index<completed
+      name:group.map(address=>heads.get(address)||(authStage?'Unavailable approver':'Unavailable HOD')).join(' OR '),done:index<completed
     }));
   }
   view.status=p.status==='Approved'&&p.pass_date<istDay(Date.now())?'Expired':p.status;
@@ -151,7 +168,11 @@ async function superPass(db,body,actor,uid,activePlant){
  }else if(action==='approve'&&pass.status==='Pending'){
    activePlant(pass.plant);
    if(pass.pass_date<istDay(now))fail(409,'The pass date has passed.');
-   next='Approved';
+   const auth=authorizationProgress(pass,JSON.parse(pass.history));
+   if(auth?.ready)fail(409,'Only the assigned authorization approver can complete this stage.');
+   next=auth?'Pending':'Approved';
+   event.hodComplete=true;
+   event.stage='hod';
    event.decision='approve';
    event.label='Superadmin approved on behalf of all remaining HODs';
    event.note=field(body.reason,250);
@@ -234,17 +255,36 @@ async function api(req,env,url,parsed){
    if(!active.has(id))fail(409,'Choose an active plant.');
    return id;
  }
- async function headsByEmail() {
-   const rows=await db.prepare("SELECT email,name,plant FROM hrms_members WHERE (role='HOD' OR reports=1) AND enabled=1").all();
+ async function headsByEmail(hodsOnly=false) {
+   const rows=await db.prepare("SELECT email,name,plant FROM hrms_members WHERE enabled=1 AND COALESCE(hr_active,1)=1 AND email LIKE '%@%'"+(hodsOnly?" AND (role='HOD' OR reports=1)":"")).all();
    return new Map(rows.results.filter(h=>active.has(h.plant)).map(h=>[h.email,h.name]));
  }
  async function validateRoute(list) {
    if (!Array.isArray(list))fail(400,'Choose HODs in approval order.');
    const entries=list.map(formEmail);
    if(new Set(entries).size!==entries.length)fail(400,'Select each HOD only once.');
-   const heads=await headsByEmail();
+   const heads=await headsByEmail(true);
    if(entries.some(address=>!heads.has(address)))fail(409,'Select an active HOD from an enabled plant.');
    return entries;
+ }
+ async function saveRule(key,rule,own=null,hod=false){
+   if(rule===undefined)return;
+   const previous=await run('SELECT rule_json FROM authorization_rules WHERE scope_key=?',key).first();
+   let encoded=null;
+   if(rule!==null){
+     if(!Array.isArray(rule.addresses)||rule.addresses.length>50)fail(400,'Invalid approval list.');
+     const addresses=rule.addresses.map(formEmail);
+     if(!addresses.length&&rule.mode!=='off')fail(400,'Choose at least one approver.');
+     if(rule.mode==='off'&&addresses.length)fail(400,'Clear approvers before disabling the stage.');
+     if(new Set(addresses).size!==addresses.length||addresses.includes(own))fail(400,'Avoid duplicate approvers and self-approval.');
+     const allowed=await headsByEmail(hod);
+     if(addresses.some(email=>!allowed.has(email)))fail(409,'Select an active approver with login access.');
+     encoded=addresses.length?encodeApprovalRule(addresses,rule.mode):'[]';
+   }
+   if((previous?.rule_json??null)===encoded)return;
+   if(encoded===null)await run('DELETE FROM authorization_rules WHERE scope_key=?',key).run();
+   else await run('INSERT INTO authorization_rules(scope_key,rule_json) VALUES(?,?) ON CONFLICT(scope_key) DO UPDATE SET rule_json=excluded.rule_json',key,encoded).run();
+   await recordSecurity(db,accountEmail,hod?'fallback.hod':'authorization.rule',key,{before:previous?.rule_json??null,after:encoded});
  }
  const superadmin=!!env.localAuth&&managing&&principal?.superadmin===true;
  const rootAdmin=superadmin&&accountEmail==='local:cslsuperadmin';
@@ -266,6 +306,14 @@ async function api(req,env,url,parsed){
  }
  if(path==='/api/manage/approve')fail(403,'Only the assigned approvers can decide a pass.');
  if(path.startsWith('/api/manage/')){
+   if(path==='/api/manage/authorization'){
+     if(get)return json((await db.prepare('SELECT scope_key,rule_json FROM authorization_rules').all()).results);
+     if(!parsed)return db.transaction(tx=>api(req,{...env,DB:tx},url,body));
+     const plant=activePlant(body.plant);
+     await saveRule('plant:'+plant,body.authorization);
+     await saveRule('fallback:'+plant,body.fallback,null,true);
+     return json({ok:true});
+   }
    if(path==='/api/manage/correction'&&!get){
      if(!principal?.correct)fail(403,'A designated corrections administrator is required.');
      const {id,field:which,time}=body;
@@ -308,6 +356,7 @@ async function api(req,env,url,parsed){
    }
    if(path==='/api/manage/department'&&!get){
      const plant=activePlant(body.plant),name=field(body.name,80).replace(/\s+/g,' ');
+     await saveRule('department:'+plant+':'+name.toLowerCase(),body.authorization);
      const route=await validateRoute(body.approvers ?? (body.hod?[body.hod]:[]));
      await run(`INSERT INTO departments(plant,name,hod_email,approvers) VALUES(?,?,?,?)
        ON CONFLICT(plant,name) DO UPDATE SET hod_email=excluded.hod_email,approvers=excluded.approvers`,
@@ -365,6 +414,7 @@ async function api(req,env,url,parsed){
      const issues=profileErrors(profile);
      if(issues.length)fail(400,issues.join(' '));
      if(body.password!==undefined)fail(400,'Use individual activation instead of setting a password.');
+     await saveRule('employee:'+account,body.authorization,account);
      const approvalList=role!=='Gate'?await validateRoute(body.approvers||[]):[];
      if(approvalList.includes(account))fail(400,'An employee cannot approve their own request.');
      const override=approvalList.length?encodeApprovalRule(approvalList,body.approvalMode):null;
@@ -448,7 +498,17 @@ async function api(req,env,url,parsed){
    const query=extra.length?'SELECT *,CASE WHEN '+where+' THEN 0 ELSE 1 END AS extra_read FROM '+source+
      ' WHERE ('+where+') OR plant IN ('+extra.map(()=>'?').join(',')+')':'SELECT * FROM '+source+' WHERE '+where;
    const rows=await run(query+' ORDER BY updated DESC,id DESC',...(extra.length?[...args,...args,...extra]:args)).all();
-   const visible=rows.results.map(({extra_read,...row})=>{
+   // Authorization grants only the current decision, never a plant-wide register.
+   const candidates=await run("SELECT * FROM routed_passes WHERE status='Pending' AND auth_route IS NOT NULL AND EXISTS (SELECT 1 FROM json_each(COALESCE(json_extract(auth_route,'$.any'),auth_route)) WHERE value=?)",member.email).all();
+   const combined=new Map(rows.results.map(row=>[row.id,row]));
+   for(const pass of candidates.results){
+     const phase=authorizationProgress(pass,JSON.parse(pass.history));
+     if(phase?.ready&&phase.route[phase.completed]?.includes(member.email)&&active.has(member.plant)&&active.has(pass.plant)
+       &&pass.uid!==member.person&&pass.requested_by!==uid){
+       combined.set(pass.id,{...pass,authorizationOnly:!combined.has(pass.id)||!!combined.get(pass.id).extra_read});
+     }
+   }
+   const visible=[...combined.values()].sort((a,b)=>b.updated-a.updated||b.id-a.id).map(({extra_read,...row})=>{
      const view=displayPass(row,member,uid,heads,active);
      if(extra_read){
        view.readOnly=true;
@@ -498,7 +558,8 @@ async function api(req,env,url,parsed){
  if(path==='/api/action'&&!get){
    const actions={approve:['HOD','Pending','Approved','Approved by HOD'],reject:['HOD','Pending','Rejected','Rejected by HOD'],exit:['Gate','Approved','Out','Exit recorded'],return:['Gate','Out','Returned','Return recorded'],cancel:['Employee','Pending','Cancelled','Pass cancelled']};
    const a=Object.hasOwn(actions,body.action)?actions[body.action]:null;const headCancel=member.role==='HOD'&&body.action==='cancel';
-   if(!a||(!headCancel&&member.role!==a[0]))fail(403,'This action is unavailable for your login.');
+   const authorizationDecision=body.stage==='authorization'&&['approve','reject'].includes(body.action);
+   if(!a||(!authorizationDecision&&!headCancel&&member.role!==a[0]))fail(403,'This action is unavailable for your login.');
    const id=Number(body.id);let extra='',params=[];
    const event=audit(a[3]);
    let nextStatus=a[2];
@@ -507,18 +568,40 @@ async function api(req,env,url,parsed){
    if(headCancel){
      constraint='requested_by=?';
      scopeArgs=[uid];
+   }else if(authorizationDecision){
+     const pass=await run("SELECT * FROM routed_passes WHERE id=? AND status='Pending'",id).first();
+     if(!pass||pass.uid===member.person||pass.requested_by===uid)fail(409,'Cannot authorize this pass.');
+     activePlant(member.plant);
+     activePlant(pass.plant);
+     const phase=authorizationProgress(pass,JSON.parse(pass.history));
+     if(!phase?.ready||!phase.route[phase.completed]?.includes(member.email))fail(409,'Authorization is not assigned to you at this step.');
+     event.decision=body.action;
+     event.stage='authorization';
+     event.role='Authorization approver';
+     event.label=body.action==='approve'?'Authorization approval '+(phase.completed+1)+' of '+phase.route.length:'Authorization rejected';
+     if(body.action==='approve'&&phase.completed+1<phase.route.length)nextStatus='Pending';
+     constraint='history=? AND EXISTS (SELECT 1 FROM routed_passes r WHERE r.id=passes.id AND r.auth_route=?)';
+     scopeArgs=[pass.history,pass.auth_route];
    }else if(member.role==='HOD'){
      const pass=await run('SELECT * FROM routed_passes WHERE id=? AND status=\'Pending\' AND '+where,id,...args).first();
      if(!pass || pass.uid===member.person || pass.requested_by===uid)fail(409,'This pass is outside your approval scope.');
      activePlant(member.plant);
      activePlant(pass.plant);
-      const {route,completed,any}=approvalProgress(pass,JSON.parse(pass.history));
+     const history=JSON.parse(pass.history);
+     const auth=authorizationProgress(pass,history);
+     if(auth?.ready)fail(409,'This pass is awaiting authorization.');
+     const {route,completed,any}=approvalProgress(pass,history);
       if(route && !route[completed]?.includes(member.email))fail(409,'Another approver is required first.');
      if(body.action==='approve' && route && completed+1<route.length)nextStatus='Pending';
      event.decision=body.action;
+     event.stage='hod';
+     if(nextStatus==='Approved'){
+       event.hodComplete=true;
+       if(auth)nextStatus='Pending';
+     }
       if(route && body.action==='approve')event.label=any?'Approved by one of the assigned HODs':'HOD approval '+(completed+1)+' of '+route.length;
-     constraint='history=? AND EXISTS (SELECT 1 FROM routed_passes r WHERE r.id=passes.id AND r.route IS ?)';
-     scopeArgs=[pass.history,pass.route];
+     constraint='history=? AND EXISTS (SELECT 1 FROM routed_passes r WHERE r.id=passes.id AND r.route IS ? AND COALESCE(r.auth_route,\'\')=?)';
+     scopeArgs=[pass.history,pass.route,pass.auth_route||''];
    }
    if(body.action==='exit'){activePlant(member.plant);extra=' AND pass_date=?';params=[istDay(now)]}
    const stamp=body.action==='exit'?',out_at=?':body.action==='return'?',in_at=?':'';

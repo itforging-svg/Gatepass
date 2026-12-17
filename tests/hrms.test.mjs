@@ -123,7 +123,7 @@ test('approval priority and transfer keep permissions, identity, password and hi
  const route=()=>JSON.parse(db.prepare("SELECT route FROM staff_routes WHERE employee_code='EMP1'").get().route);
  assert.deepEqual(route(),['h1@chandansteel.net']);
  db.exec("INSERT INTO departments(plant,name,approvers) VALUES(11,'Production','[]')");
- assert.deepEqual(route(),[]);
+ assert.deepEqual(route(),['h1@chandansteel.net']);
  db.prepare("UPDATE members SET approvers=?,coordinator=1,password_hash='personal' WHERE employee_code='EMP1'").run('["override@example.test"]');
  assert.deepEqual(route(),['override@example.test']);
  data.rows[0].branch='CH12';

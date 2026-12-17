@@ -56,7 +56,7 @@ async function loginPage(tab='staff',warning='',startup=false){
  $('toast').textContent='';
  resetRegister();departmentSearch='';employeeSearch='';
  workspaceMode='';session=null;
- passes=[];deletedPasses=[];members=[];mappings=[];$('sync-status').textContent='';selected=null;status='';search='';page='';plant=1;
+ passes=[];deletedPasses=[];approvalRules=[];members=[];mappings=[];$('sync-status').textContent='';selected=null;status='';search='';page='';plant=1;
  if($('dialog').open)$('dialog').close();
  $('print-pass')?.remove();
  for(const key of ['workspace','account','navigation','primary','dialog','current-name','org','title','intro','path','mobile-nav'])$(key).replaceChildren();
@@ -162,6 +162,7 @@ function renderPlants(){
    return '<tr><td><strong>'+esc(p.name)+'</strong><small class="sub">'+esc(p.code)+'</small></td>'
     +'<td>'+staff.length+'</td><td>'+outside+' out</td><td>'+badge(p.enabled?'Active':'Disabled')+'</td>'
     +'<td><div class="plant-tools">'+button('Manage','plant-users','rowlink',p.id)
+    +(p.enabled?button('Approvals','plant-approvals','rowlink',p.id):'')
     +button('Rename','plant-name','rowlink',p.id)+button(p.enabled?'Disable':'Enable','plant-toggle','rowlink',p.id)+'</div></td></tr>';
  });
  $('workspace').innerHTML='<section class="panel admin-table">'+table(['Plant','Active staff','Currently out','Status','Actions'],rows,'')+'</section>';
@@ -174,7 +175,7 @@ function togglePlant(id){
    +'<input type="hidden" name="plant" value="'+item.id+'"><input type="hidden" name="enabled" value="'+(!item.enabled)+'">',label));
 }
 function activeHods(){
- return members.filter(m=>m.enabled&&(m.role==='HOD'||m.reports)&&plantActive(m.plant));
+ return members.filter(m=>m.enabled&&m.hr_active!==0&&!isWorker(m)&&(m.role==='HOD'||m.reports)&&plantActive(m.plant));
 }
 let hodListId=0;
 const hodTitle=h=>h.employee_code+' · '+h.name;
@@ -270,10 +271,52 @@ document.addEventListener('keydown',e=>{
  input.setAttribute('aria-activedescendant',next.id);
  next.scrollIntoView({block:'nearest'});
 });
+let approvalRules=[];
+const ruleFor=key=>approvalRules.find(r=>r.scope_key.toLowerCase()===key.toLowerCase())?.rule_json;
+const selectedRule=key=>JSON.parse(ruleFor(key)||'null');
+function ruleNames(key){
+ const rule=selectedRule(key);
+ if(!rule)return '';
+ const emails=rule.any||rule;
+ return emails.map(email=>members.find(m=>m.email===email)?.employee_code||email).join(rule.any?' OR ':' AND ')||'Not required';
+}
+function approverChoices(type){
+ return (type==='fallback'?activeHods():members).filter(m=>m.enabled&&m.hr_active!==0&&!isWorker(m)&&plantActive(m.plant));
+}
+function approverRow(address=''){
+ const m=members.find(m=>m.email===address);
+ return '<div class="route-row"><label>Approver<input type="search" required class="auth-lookup" placeholder="Employee code or name" autocomplete="off" list="choices-'+(++hodListId)+'" value="'+esc(m?hodTitle(m):address)+'"></label>'+
+ button('Remove','remove-auth','rowlink')+'<datalist id="choices-'+hodListId+'"></datalist></div>';
+}
+function authorizationEditor(key,parent='',fallback=false){
+ const saved=selectedRule(key),addresses=saved?.any||saved||[];
+ const mode=saved===null?'inherit':!addresses.length?'off':saved.any?'any':'ordered';
+ const inherit=parent?'Inherit · '+parent:'None';
+ return '<fieldset class="auth-editor" data-kind="'+(fallback?'fallback':'authorization')+'"><legend>'+
+   (fallback?'Fallback HOD':'Authorization approval')+'</legend><p class="small-note">'+
+   (fallback?'Used only when no individual, reporting or department HOD is assigned.':'A separate decision after HOD approval. Choose any active employee with a login.')+
+   '</p><label>Approval rule<select class="auth-mode">'+opts([['inherit',inherit],...(parent?[['off','Not required']]:[]),['ordered','AND — All in order'],['any','OR — Any one']],mode)+'</select></label>'+
+   '<div class="auth-rows">'+addresses.map(a=>approverRow(a)).join('')+'</div>'+
+   button(fallback?'Add fallback HOD':'Add authorization approver','add-auth','secondary')+'</fieldset>';
+}
+function readApprovalEditors(form,data){
+ for(const editor of form.querySelectorAll('.auth-editor')){
+   const type=editor.dataset.kind,mode=editor.querySelector('select').value;
+   if(mode==='inherit'){data[type]=null;continue}
+   const options=approverChoices(type);
+   const addresses=[...editor.querySelectorAll('.auth-lookup')].map(input=>{
+     const matches=options.filter(m=>searchable(hodTitle(m))===searchable(input.value)||searchable(m.employee_code)===searchable(input.value));
+     if(matches.length!==1)throw Error('Select an active approver by name or employee code.');
+     return matches[0].email;
+   });
+   if(!addresses.length&&mode!=='off')throw Error('Add an approver or select another rule.');
+   data[type]={mode,addresses};
+ }
+}
 function routeEditor(route,personal=false){
  const addresses=route.any??route;
  return '<fieldset id="approval-route"><legend>'+(personal?'Individual approval order':'HOD approval order')+'</legend>'
-   +'<p class="small-note">'+(personal?'Leave empty to use the department’s approval order.':'Individual approval rules take priority. An empty department list pauses approvals until a HOD is assigned.')
+   +'<p class="small-note">'+(personal?'Leave empty to use the reporting HOD, then the department HOD or plant fallback.':'Used when no personal override or reporting HOD is available.')
    +' Changes apply to pending and new passes.</p>'
    +'<div id="approval-rule"><label>Approval rule<select name="approvalMode" id="approval-mode">'+
       opts([['ordered','AND — All HODs in order'],['any','OR — Any one HOD']],route.any?'any':'ordered')+
@@ -286,7 +329,7 @@ function numberStages(){
  const any=$('approval-mode')?.value==='any';
  if($('approval-rule')){
    $('approval-rule').hidden=labels.length<2;
-   $('approval-help').textContent=any?'All listed HODs can act immediately. The first approval or rejection is final.':'Each HOD must approve before the next HOD can act.';
+   $('approval-help').textContent=any?'All listed HODs can act immediately. One decision completes this stage.':'Each HOD must approve before the next HOD can act.';
  }
  labels.forEach((e,i)=>e.textContent=(i&&any?'OR · ':'')+'HOD '+(i+1));
 }
@@ -324,6 +367,7 @@ function renderDepartmentRows(){
  for(const d of data){
    const people=query?d.people.filter(matches):[];
    if(query&&!people.length&&!d.name.toLowerCase().includes(query)&&!d.addresses.some(e=>matches(byEmail.get(e))))continue;
+   const gaps=d.people.filter(m=>!m.approvers&&!m.hr_manager&&!d.addresses.length&&!ruleFor('fallback:'+d.id)).length;
    const chain=d.addresses.map((email,i)=>{
      const person=byEmail.get(email);
      return '<div>'+(d.any?'':(i+1)+'. ')+(person?esc(hodTitle(person))+' · '+esc(plantName(person.plant)):'')+
@@ -332,7 +376,7 @@ function renderDepartmentRows(){
    rows.push('<tr><td><strong>'+esc(d.name)+'</strong>'+(query?'<small class="sub">'+esc(plantName(d.id))+'</small>':'')+'</td><td>'+d.people.length+
      people.slice(0,4).map(m=>'<small class="sub">'+esc(hodTitle(m))+'</small>').join('')+(people.length>4?'<small class="sub">+'+(people.length-4)+' more</small>':'')+'</td><td>'+
      (d.addresses.length>1?'<strong>'+(d.any?'OR — Any one HOD':'AND — All HODs in order')+'</strong>':'')+
-     (chain||'<span class="warn">Assign an approver</span>')+(!d.plant&&d.addresses.length>1?'<small class="sub">Until configured</small>':'')+
+     (chain||esc(ruleNames('fallback:'+d.id))||(gaps?'<span class="warn">'+gaps+' need a department HOD</span>':'Reporting HOD'))+(!d.plant&&d.addresses.length>1?'<small class="sub">Until configured</small>':'')+
      '</td><td data-plant="'+d.id+'">'+(plantActive(d.id)?button('Assign HOD','department','rowlink',d.name):'Disabled')+'</td></tr>');
  }
  $('department-results').innerHTML=(query?'<p class="dept-count">'+rows.length+' departments across all plants</p>':'')+
@@ -341,7 +385,8 @@ function renderDepartmentRows(){
 function editDepartment(name,id=plant){
  const d=departmentList(id).find(d=>d.name===name);
  const fields='<input type="hidden" name="plant" value="'+id+'"><p>'+esc(plantName(id))+'</p>'+input('Department name','name',name,'text',name?'readonly':'maxlength="80"')
-   +routeEditor(d?.any?{any:d.addresses}:d?.addresses||[]);
+   +routeEditor(d?.any?{any:d.addresses}:d?.addresses||[])
+   +authorizationEditor('department:'+id+':'+name.toLowerCase(),ruleNames('plant:'+id)||'Plant default');
  modal(name?'Assign HOD':'Add department',form('department-form',fields,'Save department'));
  numberStages();
 }

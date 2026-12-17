@@ -58,7 +58,7 @@ async function exportRows(db,actor,filters,plants,rows,admin){
     const location=labels.get(p.plant)||'Plant '+p.plant;
     const actor=p.history[0]?.actor;
     if(term&&![id,p.name,p.employee_code,p.department,location,actor].join(' ').toLowerCase().includes(term))continue;
-    result.push([id,p.pass_date,location,p.name,p.employee_code,actor,p.delegated?'On behalf':'Self',p.department,p.status,
+    result.push([id,p.pass_date,location,p.name,p.employee_code,actor,p.delegated?'On behalf':'Self',p.department,p.stage==='authorization'?'Pending Authorization Approval':p.stage==='hod'?'Pending HOD Approval':p.status,
       ...[p.due,p.out_at,p.in_at].map(t=>t?new Date(t+19800000).toISOString().slice(0,16).replace('T',' '):'')]);
   }
   await recordSecurity(db,actor,'register.export',page,{plant,from,to,status,searchApplied:!!term,count:result.length});

@@ -14,7 +14,7 @@ function passQrText(p,number,plant,status,decisions,printedAt){
    'Printed: '+time(printedAt)+' IST',
    'Out: '+time(p.out_at)+' | In: '+time(p.in_at)
  ];
- const approval=e=>'Approved by: '+(clean(e.actor)||'Unknown')+' at '+time(e.time);
+ const approval=e=>(e.stage==='authorization'?'Authorization by: ':e.stage==='hod'?'HOD stage approved by: ':'Approved by: ')+(clean(e.actor)||'Unknown')+' at '+time(e.time);
  const footer='All times IST. Check live status at gate.';
  const entries=decisions.length?decisions.map(approval):['No approval recorded'];
  const text=[...lines,...entries,footer].join('\n');

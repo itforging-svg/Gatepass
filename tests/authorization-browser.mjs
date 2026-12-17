@@ -1,0 +1,98 @@
+import {createRequire} from 'node:module';
+import {once} from 'node:events';
+import {createServer} from 'node:net';
+import {randomUUID} from 'node:crypto';
+import assert from 'node:assert/strict';
+import {fixture} from './fixture.mjs';
+import {createGatepass} from '../scripts/server.mjs';
+import {passwordHash} from '../scripts/identity.mjs';
+const {chromium}=createRequire(import.meta.url)('playwright');
+const f=fixture();
+for(const code of ['A','B','EMP','AUTH'])await f.assign(code,['A','B'].includes(code)?'HOD':'Employee');
+const findPort=createServer().listen(0,'127.0.0.1');
+await once(findPort,'listening');
+const {port}=findPort.address();
+await new Promise(resolve=>findPort.close(resolve));
+const origin='http://127.0.0.1:'+port;
+const password=randomUUID();
+const config={superadmin:await passwordHash(password),starter:await passwordHash(password)};
+const app=createGatepass(f.sql,{origin,port,settings:()=>config,enableHrms:false});
+const browser=await chromium.launch({channel:'chrome',headless:true});
+const page=await browser.newPage();
+page.setDefaultTimeout(4500);
+page.on('pageerror',err=>console.error(err));
+const click=act=>page.locator('[data-act="'+act+'"]:visible').first().click();
+const nav=name=>page.locator('#navigation').getByText(name,{exact:true}).click();
+const login=async code=>{
+ const admin=code==='cslsuperadmin';
+ await page.goto(origin+(admin?'/admin':'/login'));
+ const form=page.locator(admin?'#superadmin-login':'#staff-login');
+ await form.locator('[name=code]').fill(code);
+ await form.locator('[name=password]').fill(password);
+ await form.locator('[type=submit]').click();
+ await page.locator('#account [data-act=back-login]').waitFor();
+};
+const logout=async()=>{await click('back-login');await page.locator('#staff-login').waitFor()};
+const submit=async id=>{
+ await page.locator('#'+id+' [type=submit]').click();
+ await page.locator('#dialog').waitFor({state:'hidden'});
+};
+try{
+ app.listen(port,'127.0.0.1');
+ await login('cslsuperadmin');
+ await nav('Plants');
+ await click('plant-approvals');
+ for(const kind of ['fallback','authorization']){
+   const editor=page.locator('[data-kind="'+kind+'"]');
+   await editor.locator('select').selectOption('any');
+   await editor.locator('.auth-lookup').fill('A');
+   await editor.locator('[data-act=add-auth]').click();
+   await editor.locator('.auth-lookup').last().fill('B');
+ }
+ await submit('plant-rules');
+ assert.equal(f.db.prepare('SELECT count(*) n FROM authorization_rules').get().n,2);
+ await nav('Users & workers');
+ await page.locator('#employee-search').fill('EMP');
+ await click('edit');
+ await click('add-auth');
+ await page.locator('.auth-lookup').fill('AUTH');
+ await submit('assignment');
+ await logout();
+ await login('EMP');
+ await click('new');
+ await page.locator('#request textarea').fill('Test approval');
+ await page.locator('#request [type=submit]').click();
+ await page.locator('#dialog').getByText(/Pending HOD Approval/).waitFor();
+ await click('close');
+ await logout();
+ await login('A');
+ await nav('Approvals');
+ await click('detail');
+ await click('approve');
+ await page.locator('#dialog').getByText(/Pending Authorization Approval/).waitFor();
+ await click('close');
+ await logout();
+ await login('AUTH');
+ await nav('Approvals');
+ await click('detail');
+ await page.getByRole('button',{name:'Authorize pass'}).click();
+ await page.locator('#dialog').waitFor({state:'hidden'});
+ await logout();
+ await login('EMP');
+ await click('detail');
+ await page.evaluate(()=>{window.print=()=>{}});
+ await click('print');
+ const paper=page.locator('#print-pass');
+ await paper.waitFor({state:'attached'});
+ const history=await paper.locator('.paper-approval').textContent();
+ assert.ok(history.includes('HOD · A')&&history.includes('Auth · AUTH'));
+ assert.equal(await paper.locator('svg').count(),1);
+ console.log('Plant defaults, employee override, two staff decisions and print passed.');
+} catch(err){
+ console.error(await page.locator('#error,#login-error').allTextContents());
+ throw err;
+}finally{
+ await browser.close();
+ await new Promise(resolve=>app.close(resolve));
+ f.db.close();
+}

@@ -24,7 +24,7 @@ export function dialect(source){
   let i=0;
   let q=source.trim().replace(/\?/g,()=> '@p'+i++)
     .replaceAll(' || ',' + ').replaceAll(' COLLATE NOCASE','')
-    .replace(/json_each\(COALESCE\(json_extract\(((?:worker\.)?route),'\$\.any'\),\1\)\) WHERE value=/g,
+    .replace(/json_each\(COALESCE\(json_extract\(((?:worker\.)?route|auth_route),'\$\.any'\),\1\)\) WHERE value=/g,
       (_,field)=>`OPENJSON(COALESCE(JSON_QUERY(${field},'$.any'),${field})) WITH (address nvarchar(300) '$') WHERE address COLLATE DATABASE_DEFAULT=`)
     .replaceAll('json_each(','OPENJSON(')
     .replace(/json_insert\(history,'\$\[#\]',json\((@p\d+)\)\)/g,"JSON_MODIFY(history,'append $$',JSON_QUERY($1))")

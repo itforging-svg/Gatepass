@@ -2,6 +2,14 @@
 
 This release changes sign-in, activation, approvals and the database schema. Stage it with synthetic records before scheduling cutover. Keep the existing production instance unchanged until the checks below pass. The local development launcher uses an empty, temporary SQLite database and has no live SQL or HRMS connection.
 
+## Approval routing
+
+For an existing Gatepass database, apply scripts/authorization-upgrade.sql before starting the updated service. Use a transaction spanning its GO batches. This creates authorization_rules and replaces the two route views. Fresh databases use the updated schema. Review the plant settings on each installation. Live routing assignments are database records.
+
+HOD priority is individual order, active HRMS reporting manager, department order, then plant fallback. The authorization stage is independent, with employee settings overriding department settings and then plant settings. Inherit removes an override. Not required disables authorization at that scope. Configure these in Plants → Approvals, Departments & HODs → Assign HOD and Users & workers → Manage.
+
+Approval rules affect pending and new requests. HOD approval and authorization require separate decisions. A person assigned to both stages can act twice. Neither the requester nor the pass holder may approve their own pass. Superadmin can cover HOD decisions but cannot skip required authorization. An employee selected for authorization sees the assigned decision in Approvals without needing an HOD role.
+
 ## Operator access and recovery
 
 In **Users & workers → Manage**, the original cslsuperadmin account can grant or revoke the additional Superadmin role for an active employee. Save a new employee first. Give the generated password privately to the intended user. It appears once. The employee uses their employee code on Admin login and keeps their normal staff login. Revoke the grant and grant again to replace the administrator password. A staff password reset does not change this credential.
